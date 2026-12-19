@@ -1,0 +1,22 @@
+{
+  "name": "root · Farmer & Krishi Bhavan Network",
+  "short_name": "root",
+  "description": "Farmer & Krishi Bhavan Network: official updates, direct marketplace, community forum, knowledge hub, and agri-services.",
+  "id": "/",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f8f9f5",
+  "theme_color": "#f8f9f5",
+  "categories": ["shopping", "food", "education"],
+  "icons": [
+    { "src": "/root-logo.png", "sizes": "2688x1512", "type": "image/png", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "Feeds", "url": "/#/feeds" },
+    { "name": "Marketplace", "url": "/#/market" },
+    { "name": "Community & Forum", "url": "/#/community" },
+    { "name": "Learn Hub", "url": "/#/knowledge" }
+  ]
+}

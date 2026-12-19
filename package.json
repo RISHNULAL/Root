@@ -1,0 +1,15 @@
+{
+  "name": "root",
+  "version": "0.1.0",
+  "description": "root farmer marketplace with Krishibhavan inbox and agricultural knowledge hub",
+  "main": "src/server.js",
+  "private": true,
+  "scripts": {
+    "start": "node src/server.js",
+    "seed": "node scripts/seed.js",
+    "seed:community": "node scripts/seed-community.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": { "node": ">=20" },
+  "license": "MIT"
+}

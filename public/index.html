@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f8f9f5">
+  <meta name="description" content="root — Farmer & Krishi Bhavan Network: official updates, direct marketplace, community forum, knowledge hub, and agri-services.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="root">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>root · Farmer &amp; Krishi Bhavan Network</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/root-logo.png" type="image/png">
+  <link rel="apple-touch-icon" href="/root-logo.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="root-loader" role="status" aria-label="Loading root">
+    <video id="root-loader-video" class="loading-video" src="/root-loader.mp4" autoplay muted playsinline preload="auto" disablepictureinpicture disableremoteplayback></video>
+  </div>
+  <script>
+    (() => {
+      const loader = document.getElementById('root-loader');
+      if (!loader) return;
+      const video = document.getElementById('root-loader-video');
+      let dismissed = false;
+      let fallbackTimer;
+      const dismiss = () => {
+        if (dismissed) return;
+        dismissed = true;
+        clearTimeout(fallbackTimer);
+        if (video) video.pause();
+        loader.classList.add('hide');
+        const remove = () => { if (loader.parentNode) loader.remove(); };
+        const onEnd = (e) => {
+          if (e.target === loader && e.propertyName === 'opacity') {
+            loader.removeEventListener('transitionend', onEnd);
+            remove();
+          }
+        };
+        loader.addEventListener('transitionend', onEnd);
+        setTimeout(remove, 700);
+      };
+      fallbackTimer = setTimeout(dismiss, 11000);
+      if (video) {
+        video.muted = true;
+        video.addEventListener('ended', dismiss, { once: true });
+        video.addEventListener('error', dismiss, { once: true });
+        if (video.error) return dismiss();
+        const p = video.play();
+        if (p && typeof p.catch === 'function') p.catch(() => dismiss());
+      }
+    })();
+  </script>
+  <aside id="sidebar" class="sidebar" aria-label="Primary navigation">
+    <a href="#/feeds" class="brand sidebar-brand" aria-label="root home">
+      <span class="brand-mark"><img src="/root-logo.png" alt="" width="36" height="36"></span>
+      <span><span class="brand-name">root</span><span class="brand-sub">FARMER &amp; KRISHI BHAVAN NETWORK</span></span>
+    </a>
+    <nav id="sidebar-nav" class="sidebar-nav" aria-label="Modules"></nav>
+    <div id="sidebar-footer" class="sidebar-footer"></div>
+  </aside>
+  <div class="app-shell">
+    <header class="topbar">
+      <a href="#/feeds" class="brand" aria-label="root home"><span class="brand-mark"><img src="/root-logo.png" alt="" width="34" height="34"></span><span>root</span></a>
+      <button id="install" class="btn secondary small" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></svg>Install</button>
+      <a id="notif-btn" class="icon-btn" href="#/inbox" aria-label="Notifications"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6.5 10a5.5 5.5 0 0 1 11 0c0 5 2 6.5 2 6.5H4.5s2-1.5 2-6.5"/><path d="M10 19.5a2.2 2.2 0 0 0 4 0"/></svg><span id="notif-dot" class="dot" hidden></span></a>
+    </header>
+    <div id="offline" class="offline" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m3 3 18 18"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M5 12.8a10 10 0 0 1 4.6-2.5"/><path d="M19 12.8a10 10 0 0 0-2.3-1.6"/><path d="M2 8.8a15 15 0 0 1 4.2-2.6"/><path d="M22 8.8a15 15 0 0 0-11.2-3.7"/><path d="M12 20h.01"/></svg>You’re offline. Some features need a connection.</div>
+    <main id="view" aria-live="polite"></main>
+  </div>
+  <nav id="tabbar" class="tabbar" aria-label="Main"></nav>
+  <div id="toast" role="status"></div>
+  <dialog id="modal"><div class="sheet-head" aria-hidden="true"><div class="sheet-handle"></div></div><div id="modal-body"></div></dialog>
+  <script src="/community.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
