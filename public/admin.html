@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Root · Admin Dashboard</title>
+  <link rel="icon" href="/root-logo.png" type="image/png">
+  <link rel="stylesheet" href="/admin.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div id="admin-boot" class="admin-status-screen">
+    <div class="spinner" aria-hidden="true"></div>
+    <p>Verifying session and loading permissions…</p>
+  </div>
+
+  <div id="admin-denied" class="admin-status-screen" hidden>
+    <div class="status-card">
+      <h2>Access Denied</h2>
+      <p class="muted">Your account does not have administrative privileges to access this dashboard.</p>
+      <div class="status-actions">
+        <a href="/" class="btn-primary-inline">Go to Root App</a>
+        <button id="denied-logout" class="btn-secondary">Sign out</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="admin-shell" class="admin-shell" hidden>
+    <aside id="sidebar" class="sidebar" aria-label="Admin navigation">
+      <div class="sidebar-brand">
+        <img src="/root-logo.png" alt="Root" width="28" height="28">
+        <span class="brand-text">Root Admin</span>
+        <button id="toggle-sidebar" class="icon-btn" title="Collapse sidebar" aria-label="Collapse sidebar">☰</button>
+      </div>
+      <nav id="admin-nav" class="admin-nav"></nav>
+      <div class="sidebar-foot">
+        <div id="admin-role-badges" class="role-badges"></div>
+      </div>
+    </aside>
+
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="mobile-menu" class="icon-btn dark mobile-only" aria-label="Toggle menu">☰</button>
+          <div>
+            <div class="breadcrumb-wrap">
+              <span class="muted">Admin</span> / <span id="breadcrumb" class="breadcrumb">Dashboard</span>
+            </div>
+            <div id="last-updated" class="muted tiny"></div>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <input id="global-search" type="search" placeholder="Search users or listings…">
+          <select id="date-range" aria-label="Date range filter">
+            <option value="all">All Time</option>
+            <option value="today">Today</option>
+            <option value="7d">7 Days</option>
+            <option value="30d">30 Days</option>
+            <option value="90d">90 Days</option>
+          </select>
+          <button id="refresh-btn" class="btn-secondary" title="Refresh data">↻ Refresh</button>
+          <span id="admin-email" class="admin-badge"></span>
+          <button id="admin-logout" class="btn-secondary">Logout</button>
+        </div>
+      </header>
+
+      <main id="admin-content" class="admin-content" aria-live="polite"></main>
+    </div>
+  </div>
+
+  <div id="admin-toast" class="admin-toast" role="status"></div>
+  <script src="/admin-service.js"></script>
+  <script src="/admin.js"></script>
+</body>
+</html>

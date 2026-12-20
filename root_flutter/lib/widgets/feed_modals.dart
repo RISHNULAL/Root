@@ -143,6 +143,29 @@ Future<void> showSwitchRoleDialog(BuildContext context) {
                             },
                       child: const Text('Sign In'),
                     ),
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              final email = emailCtrl.text.trim();
+                              if (email.isEmpty) {
+                                _snack(ctx, 'Enter your email first', error: true);
+                                return;
+                              }
+                              setLocal(() => busy = true);
+                              try {
+                                await app.forgotPassword(email);
+                                setLocal(() => busy = false);
+                                if (ctx.mounted) {
+                                  _snack(ctx, 'Password reset email sent!');
+                                }
+                              } catch (e) {
+                                setLocal(() => busy = false);
+                                if (ctx.mounted) _snack(ctx, '$e', error: true);
+                              }
+                            },
+                      child: const Text('Forgot Password?'),
+                    ),
                   ],
                 ),
               ),

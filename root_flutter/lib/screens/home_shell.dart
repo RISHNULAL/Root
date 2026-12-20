@@ -20,6 +20,16 @@ class _HomeShellState extends State<HomeShell> {
   bool _mobileSearchOpen = false;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !context.read<AppState>().isLoggedIn) {
+        showSwitchRoleDialog(context);
+      }
+    });
+  }
+
+  @override
   void dispose() {
     _searchCtrl.dispose();
     super.dispose();

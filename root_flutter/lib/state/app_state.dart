@@ -268,6 +268,10 @@ class AppState extends ChangeNotifier {
     await _applyAuth(res);
   }
 
+  Future<void> forgotPassword(String email) async {
+    await api.post('/forgot-password', {'email': email});
+  }
+
   Future<void> register(Map<String, dynamic> payload) async {
     final res = Map<String, dynamic>.from(
       await api.post('/register', payload) as Map,

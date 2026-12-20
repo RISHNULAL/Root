@@ -117,14 +117,75 @@ const STATUS = {
 const WORK_SKILLS = ['Harvesting', 'Planting', 'Land Prep', 'Spraying & Drone', 'Irrigation', 'General Farm Labor'];
 
 const state = {
-  token: localStorage.getItem('token'), user: null, unread: 0, installEvent: null, community: { unread: 0, pending: 0, attention: 0 }, cleanups: [],
-  meta: { categories: [], noticeTypes: [], districts: [], subDistricts: [], payments: { mode: 'wallet' } },
+  token: localStorage.getItem('token'),
+  refreshToken: localStorage.getItem('root_refresh_token'),
+  expiresAt: Number(localStorage.getItem('root_expires_at')) || 0,
+  user: null,
+  admin: null,
+  unread: 0,
+  installEvent: null,
+  community: { unread: 0, pending: 0, attention: 0 },
+  cleanups: [],
+  meta: { categories: [], noticeTypes: [], districts: [], subDistricts: [], payments: { mode: 'wallet' }, supabase: null },
 };
 const online = () => state.meta.payments.mode === 'razorpay';
 const money = (n) => (online() ? '₹' : '₳') + ' ' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
 // ---------------- infrastructure ----------------
-async function api(path, { method = 'GET', body } = {}) {
+let refreshingSession = null;
+async function tryRefreshSession() {
+  if (!state.refreshToken) return false;
+  if (refreshingSession) return refreshingSession;
+  refreshingSession = (async () => {
+    try {
+      const r = await fetch('/api/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: state.refreshToken }),
+      });
+      if (!r.ok) return false;
+      const d = await r.json();
+      if (!d.token) return false;
+      persistSession(d);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      refreshingSession = null;
+    }
+  })();
+  return refreshingSession;
+}
+
+function persistSession({ token, refreshToken, expiresAt, user, admin }) {
+  state.token = token;
+  localStorage.setItem('token', token);
+  localStorage.setItem('root_admin_token', token);
+  if (refreshToken !== undefined) {
+    state.refreshToken = refreshToken || null;
+    if (refreshToken) localStorage.setItem('root_refresh_token', refreshToken);
+    else localStorage.removeItem('root_refresh_token');
+  }
+  if (expiresAt !== undefined) {
+    state.expiresAt = Number(expiresAt) || 0;
+    if (expiresAt) localStorage.setItem('root_expires_at', String(expiresAt));
+    else localStorage.removeItem('root_expires_at');
+  }
+  if (user) {
+    state.user = user;
+    localStorage.setItem('user', JSON.stringify(user));
+  }
+  if (admin) {
+    state.admin = admin;
+    localStorage.setItem('root_admin_meta', JSON.stringify(admin));
+  }
+}
+
+async function api(path, { method = 'GET', body, _retried = false } = {}) {
+  // Proactively refresh if token expires within 60s
+  if (!_retried && state.refreshToken && state.expiresAt && state.expiresAt * 1000 - Date.now() < 60_000 && path !== '/refresh' && path !== '/login') {
+    await tryRefreshSession();
+  }
   let res;
   try {
     res = await fetch('/api' + path, {
@@ -136,7 +197,11 @@ async function api(path, { method = 'GET', body } = {}) {
     throw new Error(navigator.onLine ? 'Could not reach the server' : 'You are offline');
   }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && state.token && path !== '/login') logout(false);
+  if (res.status === 401 && !_retried && state.refreshToken && path !== '/login' && path !== '/refresh') {
+    const ok = await tryRefreshSession();
+    if (ok) return api(path, { method, body, _retried: true });
+  }
+  if (res.status === 401 && state.token && path !== '/login' && path !== '/refresh') logout(true);
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
@@ -262,14 +327,18 @@ function loadScript(src) {
 }
 
 async function refreshUser() {
-  if (!state.token) { state.user = null; return; }
+  if (!state.token) { state.user = null; state.admin = null; return; }
   try {
-    state.user = await api('/me');
-    localStorage.setItem('user', JSON.stringify(state.user));
+    const me = await api('/me');
+    state.user = me;
+    state.admin = me.admin || null;
+    localStorage.setItem('user', JSON.stringify(me));
+    if (me.admin) localStorage.setItem('root_admin_meta', JSON.stringify(me.admin));
     state.unread = ['farmer', 'mentor', 'vendor'].includes(state.user.role) ? (await api('/notices')).unread : 0;
     await refreshCommunity();
   } catch {
-    try { state.user = state.token ? JSON.parse(localStorage.getItem('user')) : null; } catch { state.user = null; }
+    if (!state.token) { state.user = null; state.admin = null; return; }
+    try { state.user = JSON.parse(localStorage.getItem('user')); } catch { state.user = null; }
   }
 }
 
@@ -279,11 +348,23 @@ async function refreshCommunity() {
 }
 
 function logout(redirect = true) {
+  const tok = state.token;
+  if (tok) {
+    fetch('/api/logout', { method: 'POST', headers: { Authorization: `Bearer ${tok}` } }).catch(() => {});
+  }
   localStorage.removeItem('token');
+  localStorage.removeItem('root_admin_token');
+  localStorage.removeItem('root_refresh_token');
+  localStorage.removeItem('root_expires_at');
+  localStorage.removeItem('root_admin_meta');
   localStorage.removeItem('user');
-  state.token = null; state.user = null; state.unread = 0;
-  if (redirect) location.hash = '#/feeds';
+  state.token = null; state.refreshToken = null; state.expiresAt = 0; state.user = null; state.admin = null; state.unread = 0;
   renderChrome();
+  if (redirect) {
+    if (location.pathname !== '/login') history.replaceState(null, '', '/login');
+    location.hash = '#/login';
+    route();
+  }
 }
 
 // ---------------- chrome (sidebar on desktop + topbar & bottom tabs on mobile) ----------------
@@ -319,6 +400,21 @@ function desktopNavItems() {
 }
 
 function renderChrome() {
+  const u = state.user;
+  document.body.classList.toggle('auth-only', !u);
+  const sidebar = document.querySelector('.sidebar');
+  const tabbar = $('#tabbar');
+  const topbar = document.querySelector('.topbar');
+  if (!u) {
+    if (sidebar) sidebar.style.display = 'none';
+    if (tabbar) { tabbar.innerHTML = ''; tabbar.style.display = 'none'; }
+    if (topbar) topbar.style.display = 'none';
+    return;
+  }
+  if (sidebar) sidebar.style.display = '';
+  if (tabbar) tabbar.style.display = '';
+  if (topbar) topbar.style.display = '';
+
   const seg = location.hash.replace(/^#\/?/, '').split('/')[0] || 'feeds';
   const cur = { messages: 'community', farmer: 'community', farm: 'hub', work: 'hub', officer: 'inbox', register: 'login' }[seg] || seg;
 
@@ -329,7 +425,6 @@ function renderChrome() {
       ${badge ? `<span class="dot" aria-label="${badge} unread">${badge}</span>` : ''}</a>`;
   }).join('');
 
-  const u = state.user;
   const nb = $('#notif-btn'), nd = $('#notif-dot');
   if (nb && nd) {
     nb.href = ['farmer', 'mentor', 'vendor', 'officer'].includes(u?.role) ? '#/inbox' : '#/feeds';
@@ -413,19 +508,127 @@ const views = {
   },
 
   async login() {
-    if (state.user) return (location.hash = '#/account');
+    if (state.user) {
+      if (state.admin?.isAdmin || state.user.role === 'admin') { location.href = '/admin/dashboard'; return; }
+      location.hash = '#/feeds';
+      return;
+    }
+    if (location.pathname !== '/login' && !location.hash.includes('reset-password')) {
+      history.replaceState(null, '', '/login');
+    }
     view.innerHTML = `
       <div class="auth">
         <img src="/root-logo.png" alt="root" class="auth-logo">
-        <h1>Welcome back</h1><p class="muted">Sign in to connect with farmers, Krishi Bhavan updates, and the marketplace.</p>
-        <form class="form card section" id="f">
-          <div><label for="email">Email</label><input id="email" name="email" type="email" required autocomplete="email" inputmode="email"></div>
-          <div><label for="pw">Password</label><input id="pw" name="password" type="password" required autocomplete="current-password"></div>
-          <button class="btn block" type="submit">Sign in</button>
+        <h1>Welcome back</h1>
+        <p class="muted" style="text-align:center">Sign in to Root — Farmer &amp; Krishi Bhavan Network</p>
+        <form class="form card section" id="f" novalidate>
+          <div id="login-err" class="auth-error" role="alert" hidden></div>
+          <div>
+            <label for="email">Email</label>
+            <input id="email" name="email" type="email" required autocomplete="email" inputmode="email" placeholder="you@example.com">
+          </div>
+          <div>
+            <label for="pw">Password</label>
+            <div class="pw-wrap">
+              <input id="pw" name="password" type="password" required autocomplete="current-password" placeholder="Enter your password">
+              <button type="button" class="pw-toggle" id="pw-toggle" aria-label="Show password">${icon('show')}</button>
+            </div>
+          </div>
+          <button class="btn block" id="login-btn" type="submit">Sign in</button>
         </form>
+        <p class="muted" style="text-align:center"><a href="#/forgot-password">Forgot password?</a></p>
         <p class="muted" style="text-align:center">New to root? <a href="#/register">Create an account</a></p>
       </div>`;
-    onSubmit($('#f'), async (d) => authDone(await api('/login', { method: 'POST', body: d })));
+
+    const pwInput = $('#pw');
+    const pwToggle = $('#pw-toggle');
+    pwToggle.addEventListener('click', () => {
+      const showing = pwInput.type === 'text';
+      pwInput.type = showing ? 'password' : 'text';
+      pwToggle.innerHTML = icon(showing ? 'show' : 'hide');
+      pwToggle.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+    });
+
+    const form = $('#f');
+    const errBox = $('#login-err');
+    const submitBtn = $('#login-btn');
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errBox.hidden = true;
+      errBox.textContent = '';
+      const d = formData(form);
+      const email = String(d.email || '').trim().toLowerCase();
+      const password = String(d.password || '');
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+        errBox.textContent = 'Please enter a valid email address.';
+        errBox.hidden = false;
+        return;
+      }
+      if (!password) {
+        errBox.textContent = 'Please enter your password.';
+        errBox.hidden = false;
+        return;
+      }
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Signing in…';
+      try {
+        const res = await api('/login', { method: 'POST', body: { email, password } });
+        await authDone(res);
+      } catch (err) {
+        errBox.textContent = err.message || 'Sign in failed. Please try again.';
+        errBox.hidden = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Sign in';
+      }
+    });
+  },
+
+  async 'forgot-password'() {
+    view.innerHTML = `
+      <div class="auth">
+        <img src="/root-logo.png" alt="root" class="auth-logo">
+        <h1>Reset password</h1><p class="muted">Enter your email and we will send you a password reset link.</p>
+        <form class="form card section" id="f">
+          <div><label for="email">Email</label><input id="email" name="email" type="email" required autocomplete="email" inputmode="email"></div>
+          <button class="btn block" type="submit">Send reset link</button>
+        </form>
+        <p class="muted" style="text-align:center"><a href="#/login">Back to sign in</a></p>
+      </div>`;
+    onSubmit($('#f'), async (d) => {
+      await api('/forgot-password', {
+        method: 'POST',
+        body: { email: d.email, redirectTo: `${location.origin}/#/reset-password` },
+      });
+      toast('Reset link sent! Check your email.');
+      location.hash = '#/login';
+    });
+  },
+
+  async 'reset-password'() {
+    const hashParams = new URLSearchParams(location.hash.split('?')[1] || location.hash.replace(/^#\/reset-password#?/, ''));
+    const accessToken = hashParams.get('access_token') || '';
+    const refreshToken = hashParams.get('refresh_token') || '';
+    view.innerHTML = `
+      <div class="auth">
+        <img src="/root-logo.png" alt="root" class="auth-logo">
+        <h1>Set new password</h1><p class="muted">Enter your new password below.</p>
+        <form class="form card section" id="f">
+          <div><label for="pw">New Password</label><input id="pw" name="password" type="password" minlength="6" required autocomplete="new-password"></div>
+          <button class="btn block" type="submit">Update password</button>
+        </form>
+      </div>`;
+    onSubmit($('#f'), async (d) => {
+      await fetch('/api/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ password: d.password, refreshToken }),
+      }).then(async (r) => {
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'Failed to update password');
+      });
+      toast('Password updated! Please sign in.');
+      location.hash = '#/login';
+    });
   },
 
   async register() {
@@ -976,12 +1179,17 @@ function requireRole(...roles) {
   return true;
 }
 
-async function authDone({ token }) {
-  state.token = token;
-  localStorage.setItem('token', token);
+async function authDone(res) {
+  persistSession(res);
   await refreshUser();
   try { state.meta = await api('/meta'); } catch {}
+  const admin = res.admin || state.admin;
   toast(`Welcome, ${state.user.name}`);
+  if (admin?.isAdmin || state.user?.role === 'admin') {
+    location.href = '/admin/dashboard';
+    return;
+  }
+  history.replaceState(null, '', '/');
   location.hash = { farmer: '#/feeds', consumer: '#/market', officer: '#/inbox', vendor: '#/hub', mentor: '#/community' }[state.user.role] || '#/feeds';
 }
 
@@ -1017,7 +1225,21 @@ function route() {
 }
 
 async function renderRoute() {
-  const [, name = 'feeds', arg] = location.hash.replace(/^#/, '').split('/');
+  const pathRoute = location.pathname.replace(/^\/+|\/+$/g, '');
+  let [, name = '', arg] = location.hash.replace(/^#/, '').split('/');
+  if (!name) {
+    if (['login', 'register', 'forgot-password', 'reset-password'].includes(pathRoute)) {
+      name = pathRoute;
+    } else {
+      name = 'feeds';
+    }
+  }
+  const publicViews = new Set(['login', 'register', 'forgot-password', 'reset-password']);
+  if (!state.user && !publicViews.has(name)) {
+    history.replaceState(null, '', '/login');
+    location.hash = '#/login';
+    return;
+  }
   const fn = views[name] || views.feeds;
   state.cleanups.splice(0).forEach((f) => f());
   const fresh = view.cloneNode(false);
@@ -1035,5 +1257,17 @@ window.addEventListener('hashchange', route);
   syncOnline();
   try { state.meta = await api('/meta'); } catch { /* offline: defaults */ }
   await refreshUser();
+  const pathRoute = location.pathname.replace(/^\/+|\/+$/g, '');
+  if (!state.user && !['register', 'forgot-password', 'reset-password'].includes(pathRoute) && !location.hash.startsWith('#/reset-password') && !location.hash.startsWith('#/register') && !location.hash.startsWith('#/forgot-password')) {
+    if (location.pathname !== '/login') history.replaceState(null, '', '/login');
+    location.hash = '#/login';
+  } else if (state.user && pathRoute === 'login') {
+    if (state.admin?.isAdmin || state.user.role === 'admin') {
+      location.href = '/admin/dashboard';
+      return;
+    }
+    history.replaceState(null, '', '/');
+    location.hash = '#/feeds';
+  }
   route();
 })();

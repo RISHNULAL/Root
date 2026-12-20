@@ -5,11 +5,16 @@
   "main": "src/server.js",
   "private": true,
   "scripts": {
-    "start": "node src/server.js",
+    "start": "node --env-file-if-exists=.env src/server.js",
     "seed": "node scripts/seed.js",
     "seed:community": "node scripts/seed-community.js",
     "test": "node --test test/*.test.js"
   },
-  "engines": { "node": ">=20" },
-  "license": "MIT"
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@supabase/supabase-js": "2.120.1"
+  }
 }

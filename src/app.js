@@ -10,6 +10,15 @@ const { createRazorpay } = require('./razorpay');
 const { Store } = require('./store');
 const knowledge = require('./knowledge');
 const { registerCommunity, matches, VETERAN_YEARS } = require('./community');
+const { registerAdmin } = require('./admin');
+const {
+  supabase,
+  supabaseAdmin,
+  isSupabaseConfigured,
+  getPublicSupabaseConfig,
+  verifySupabaseToken,
+  fetchAdminAccess,
+} = require('./supabase');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const MIME = {
@@ -55,11 +64,72 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     const body = `${uid}.${Date.now() + 7 * 864e5}`;
     return `${body}.${sign(body)}`;
   };
-  const userFromToken = (token) => {
+  const hydrateSupabaseUser = async (sbUser) => {
+    const email = (sbUser.email || '').toLowerCase();
+    let user = db.users.find((u) => u.supabaseId === sbUser.id || (email && u.email === email));
+    if (user && !user.supabaseId) {
+      user.supabaseId = sbUser.id;
+      db.save();
+    }
+    if (!user) {
+      const dbClient = supabaseAdmin || supabase;
+      const { data: roleRow } = await dbClient
+        .from('user_roles')
+        .select('role')
+        .eq('user_id', sbUser.id)
+        .limit(1)
+        .maybeSingle();
+      const { data: profileRow } = await dbClient
+        .from('profiles')
+        .select('name')
+        .eq('id', sbUser.id)
+        .maybeSingle();
+      const w = createWallet();
+      user = {
+        id: id(),
+        supabaseId: sbUser.id,
+        name: profileRow?.name || sbUser.user_metadata?.name || email.split('@')[0] || 'User',
+        email,
+        role: roleRow?.role || 'consumer',
+        district: '',
+        subDistrict: '',
+        place: '',
+        farmName: '',
+        createdAt: Date.now(),
+        ...w,
+      };
+      db.users.push(user);
+      db.save();
+    }
+    return user;
+  };
+
+  const userFromToken = async (token) => {
     if (!token) return null;
+    if (isSupabaseConfigured()) {
+      const sbUser = await verifySupabaseToken(token);
+      if (!sbUser) return null;
+      return hydrateSupabaseUser(sbUser);
+    }
     const [uid, exp, sig] = token.split('.');
     if (!sig || sign(`${uid}.${exp}`) !== sig || Number(exp) < Date.now()) return null;
     return db.users.find((u) => u.id === uid) || null;
+  };
+
+  const buildAdminMeta = async (user) => {
+    if (!user) return { isAdmin: false, isSuperAdmin: false, roles: [], permissions: [] };
+    if (isSupabaseConfigured() && user.supabaseId) {
+      return fetchAdminAccess(user.supabaseId);
+    }
+    if (user.role === 'admin') {
+      return {
+        isAdmin: true,
+        isSuperAdmin: true,
+        roles: [{ slug: 'super_admin', name: 'Super Admin' }],
+        permissions: ['*'],
+      };
+    }
+    return { isAdmin: false, isSuperAdmin: false, roles: [], permissions: [] };
   };
   const wallet = (u) => ({ address: u.address, publicKey: u.publicKey, privateKey: u.privateKey });
   const publicUser = (u) => ({
@@ -113,7 +183,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     routes.push({ method, re, keys, handler });
   };
 
-  route('POST', '/api/register', ({ body }) => {
+  route('POST', '/api/register', async ({ body }) => {
     const role = str(body.role, 'Role');
     if (!ROLES.includes(role)) throw new HttpError(400, 'Unknown role');
     if (role === 'officer' && body.officerCode !== officerCode) throw new HttpError(403, 'Invalid Krishibhavan officer code');
@@ -122,9 +192,17 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     if (db.users.some((u) => u.email === email)) throw new HttpError(409, 'An account with this email already exists');
     const password = str(body.password, 'Password', { normalize: false });
     if (password.length < 6) throw new HttpError(400, 'Password must be at least 6 characters');
+    let supabaseId = null;
+    let token = null;
+    if (isSupabaseConfigured()) {
+      const { data, error } = await supabase.auth.signUp({ email, password });
+      if (error) throw new HttpError(400, error.message || 'Registration failed');
+      supabaseId = data.user?.id || null;
+      token = data.session?.access_token || null;
+    }
     const w = createWallet();
     const user = {
-      id: id(), name: str(body.name, 'Name', { max: 80 }), email, role,
+      id: id(), supabaseId, name: str(body.name, 'Name', { max: 80 }), email, role,
       district: str(body.district, 'District', { max: 60 }),
       subDistrict: str(body.subDistrict, 'Sub-District', { max: 80, required: false }),
       place: str(body.place, 'Place', { max: 100, required: false }),
@@ -137,19 +215,129 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     if (role === 'consumer' && !razorpay) {
       chain.commit([signTransaction({ type: 'FAUCET', data: { to: user.address, amount: STARTER_CREDIT, reason: 'Welcome credit' } })]);
     }
-    return { status: 201, body: { token: issueToken(user.id), user: publicUser(user) } };
+    return { status: 201, body: { token: token || issueToken(user.id), user: publicUser(user) } };
   });
 
-  route('POST', '/api/login', ({ body }) => {
+  route('POST', '/api/login', async ({ body }) => {
     const email = str(body.email, 'Email').toLowerCase();
+    const password = String(body.password || '');
+    if (!password) throw new HttpError(400, 'Password is required');
+    if (isSupabaseConfigured()) {
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error || !data?.session || !data?.user) throw new HttpError(401, 'Wrong email or password');
+      const user = await hydrateSupabaseUser(data.user);
+      const admin = await buildAdminMeta(user);
+      if (supabaseAdmin) {
+        supabaseAdmin
+          .from('profiles')
+          .update({ last_active_at: new Date().toISOString() })
+          .eq('id', data.user.id)
+          .then(() => {})
+          .catch(() => {});
+      }
+      return {
+        body: {
+          token: data.session.access_token,
+          refreshToken: data.session.refresh_token,
+          expiresAt: data.session.expires_at,
+          user: publicUser(user),
+          admin,
+        },
+      };
+    }
     const user = db.users.find((u) => u.email === email);
-    if (!user || !checkPassword(String(body.password || ''), user.password)) throw new HttpError(401, 'Wrong email or password');
-    return { body: { token: issueToken(user.id), user: publicUser(user) } };
+    if (!user || !checkPassword(password, user.password)) throw new HttpError(401, 'Wrong email or password');
+    return {
+      body: {
+        token: issueToken(user.id),
+        refreshToken: null,
+        expiresAt: Math.floor((Date.now() + 7 * 864e5) / 1000),
+        user: publicUser(user),
+        admin: await buildAdminMeta(user),
+      },
+    };
   });
 
-  route('GET', '/api/me', ({ user }) => { need(user); return { body: publicUser(user) }; });
+  route('POST', '/api/refresh', async ({ body }) => {
+    if (!isSupabaseConfigured()) throw new HttpError(501, 'Session refresh requires Supabase Auth');
+    const refreshToken = str(body.refreshToken, 'Refresh token', { max: 2048, normalize: false });
+    const { data, error } = await supabase.auth.refreshSession({ refresh_token: refreshToken });
+    if (error || !data?.session || !data?.user) throw new HttpError(401, 'Session expired. Please sign in again.');
+    const user = await hydrateSupabaseUser(data.user);
+    const admin = await buildAdminMeta(user);
+    return {
+      body: {
+        token: data.session.access_token,
+        refreshToken: data.session.refresh_token,
+        expiresAt: data.session.expires_at,
+        user: publicUser(user),
+        admin,
+      },
+    };
+  });
 
-  route('GET', '/api/health', () => ({ body: { ok: true, blocks: chain.chain.length } }));
+  route('POST', '/api/logout', async ({ headers }) => {
+    if (isSupabaseConfigured()) {
+      const auth = headers.authorization || '';
+      const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+      if (token && supabaseAdmin?.auth?.admin?.signOut) {
+        try { await supabaseAdmin.auth.admin.signOut(token); } catch { /* best-effort */ }
+      }
+    }
+    return { body: { ok: true } };
+  });
+
+  route('POST', '/api/forgot-password', async ({ body }) => {
+    const email = str(body.email, 'Email').toLowerCase();
+    if (!isSupabaseConfigured()) {
+      throw new HttpError(501, 'Password reset requires Supabase Auth');
+    }
+    const redirectTo = body.redirectTo ? String(body.redirectTo) : undefined;
+    const { error } = await supabase.auth.resetPasswordForEmail(email, redirectTo ? { redirectTo } : undefined);
+    if (error) throw new HttpError(400, error.message || 'Could not send reset email');
+    return { body: { ok: true, message: 'Password reset email sent if account exists' } };
+  });
+
+  route('POST', '/api/reset-password', async ({ body, headers }) => {
+    if (!isSupabaseConfigured()) {
+      throw new HttpError(501, 'Password reset requires Supabase Auth');
+    }
+    const auth = headers.authorization || '';
+    const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+    if (!token) throw new HttpError(401, 'Recovery access token required');
+    const password = str(body.password, 'Password', { normalize: false });
+    if (password.length < 6) throw new HttpError(400, 'Password must be at least 6 characters');
+    const { error: sessionErr } = await supabase.auth.setSession({ access_token: token, refresh_token: body.refreshToken || '' });
+    if (sessionErr) throw new HttpError(401, 'Invalid or expired recovery token');
+    const { error } = await supabase.auth.updateUser({ password });
+    if (error) throw new HttpError(400, error.message || 'Could not update password');
+    return { body: { ok: true, message: 'Password updated successfully' } };
+  });
+
+  route('GET', '/api/me', async ({ user }) => {
+    need(user);
+    const admin = await buildAdminMeta(user);
+    return { body: { ...publicUser(user), admin } };
+  });
+
+  route('GET', '/api/health', () => ({ body: { ok: true, blocks: chain.chain.length, supabase: isSupabaseConfigured() } }));
+
+  route('GET', '/api/admin/overview', async ({ user }) => {
+    need(user);
+    const admin = await buildAdminMeta(user);
+    if (!admin.isAdmin) throw new HttpError(403, 'Admin access required');
+    return {
+      body: {
+        users: db.users.map(publicUser),
+        products: db.products,
+        orders: db.orders,
+        notices: db.notices,
+        posts: db.posts,
+        blocks: chain.chain.length,
+        admin,
+      },
+    };
+  });
 
   route('GET', '/api/meta', () => {
     const districts = [...new Set(db.users.map((u) => u.district).filter(Boolean))].sort();
@@ -157,6 +345,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     return { body: {
       categories: CATEGORIES, noticeTypes: NOTICE_TYPES, roles: ROLES, districts, subDistricts,
       payments: razorpay ? { mode: 'razorpay', testMode: razorpay.testMode, keyId: razorpay.keyId } : { mode: 'wallet' },
+      supabase: getPublicSupabaseConfig(),
     } };
   });
 
@@ -497,6 +686,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
   });
 
   const community = registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, harvestDate });
+  registerAdmin({ route, db, chain, HttpError, need, publicUser, id, buildAdminMeta, str });
 
   // ---------- server ----------
   async function readBody(req) {
@@ -513,10 +703,12 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
   }
 
   function serveStatic(req, res, pathname) {
+    // Clean SPA routes: /admin and /admin/* serve the independent Admin Dashboard shell.
+    const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
     const file = path.normalize(path.join(PUBLIC_DIR, pathname === '/' ? 'index.html' : pathname));
-    const found = file.startsWith(PUBLIC_DIR + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile();
-    if (!found && path.extname(pathname)) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
-    const target = found ? file : path.join(PUBLIC_DIR, 'index.html');
+    const found = !isAdminRoute && file.startsWith(PUBLIC_DIR + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile();
+    if (!found && !isAdminRoute && path.extname(pathname)) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
+    const target = found ? file : path.join(PUBLIC_DIR, isAdminRoute ? 'admin.html' : 'index.html');
     const ext = path.extname(target);
     const stat = fs.statSync(target);
     const range = req.headers.range;
@@ -555,7 +747,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     try {
       if (req.method === 'POST' && url.pathname === '/api/uploads') {
         const auth = req.headers.authorization || '';
-        const out = await community.handleUpload(req, userFromToken(auth.startsWith('Bearer ') ? auth.slice(7) : null));
+        const out = await community.handleUpload(req, await userFromToken(auth.startsWith('Bearer ') ? auth.slice(7) : null));
         return send(out.status, out.body);
       }
       for (const r of routes) {
@@ -564,7 +756,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
         if (!m) continue;
         const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
         const auth = req.headers.authorization || '';
-        const user = userFromToken(auth.startsWith('Bearer ') ? auth.slice(7) : null);
+        const user = await userFromToken(auth.startsWith('Bearer ') ? auth.slice(7) : null);
         const { raw = '', json = {} } = ['POST', 'PATCH', 'PUT'].includes(req.method) ? await readBody(req) : {};
         const out = await r.handler({ user, body: json || {}, raw, headers: req.headers, params, query: url.searchParams });
         return send(out.status || 200, out.body);
