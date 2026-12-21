@@ -13,9 +13,10 @@ const FORUM_CHANNELS = ['general', 'officer-qa'];
 const WORK_SKILLS = ['Harvesting', 'Planting', 'Land Prep', 'Spraying & Drone', 'Irrigation', 'General Farm Labor'];
 const MAX_PHOTOS = 4;
 const MAX_UPLOAD = 2.5 * 1024 * 1024;
-const MAX_VIDEO_UPLOAD = 8 * 1024 * 1024;
+const MAX_VIDEO_UPLOAD = 25 * 1024 * 1024;
 const UPLOADS_PER_HOUR = 40;
-const UPLOAD_RE = /^\/uploads\/([a-f0-9]{24})\.(jpg|png|webp|mp4|webm)$/;
+const UPLOAD_RE = /^\/uploads\/([0-9]{10,16}-[A-Za-z0-9._-]{1,80}|[a-f0-9]{24})\.(jpg|png|webp|mp4|webm)$/;
+const PUBLIC_UPLOADS_DIR = path.join(__dirname, '..', 'public', 'uploads');
 const CONTENT_TYPES = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', mp4: 'video/mp4', webm: 'video/webm' };
 
 // Malayalam-aware search folding: NFC, lower case, drop ZWJ/ZWNJ and map atomic
@@ -23,6 +24,26 @@ const CONTENT_TYPES = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp',
 const CHILLU = { 'ൺ': 'ണ്', 'ൻ': 'ന്', 'ർ': 'ര്', 'ൽ': 'ല്', 'ൾ': 'ള്', 'ൿ': 'ക്' };
 const fold = (s) => String(s ?? '').normalize('NFC').toLowerCase().replace(/[‌‍]/g, '').replace(/[ൺ-ൿ]/g, (c) => CHILLU[c]);
 const matches = (q, ...fields) => !q || fold(fields.flat().join(' ')).includes(fold(q));
+
+function parseYouTubeId(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s) return null;
+  let u;
+  try { u = new URL(s); } catch { return null; }
+  const host = u.hostname.replace(/^www\.|^m\./, '').toLowerCase();
+  let id = null;
+  if (host === 'youtu.be') {
+    id = u.pathname.slice(1).split('/')[0];
+  } else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+    if (u.pathname === '/watch') id = u.searchParams.get('v');
+    else {
+      const m = u.pathname.match(/^\/(?:shorts|embed|live)\/([^/?#]+)/);
+      if (m) id = m[1];
+    }
+  }
+  return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+}
 
 function sniffImage(buf) {
   if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
@@ -164,9 +185,54 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
     return { status: 201, body: { url, kind: ['mp4', 'webm'].includes(ext) ? 'video' : 'image' } };
   }
 
+  function sanitizeFilename(raw, fallback = 'video') {
+    const base = path.basename(String(raw || fallback)).replace(/\.(mp4|webm)$/i, '');
+    const safe = base.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
+    return safe || fallback;
+  }
+
+  // Dedicated video upload endpoint allowing any signed-in user to post Reels/videos.
+  // Saves MP4/WebM files (up to 25 MB) into public/uploads/<timestamp>-<safe-filename>.<ext>.
+  async function handleVideoUpload(req, user) {
+    need(user);
+    const hourAgo = Date.now() - 3600e3;
+    if (db.uploads.filter((x) => x.ownerId === user.id && x.at > hourAgo).length >= UPLOADS_PER_HOUR) throw new HttpError(429, 'Too many uploads this hour. Try again later.');
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    const rawName = req.headers['x-filename'] || '';
+    const looksVideo = ct.startsWith('video/') || /\.(mp4|webm)$/i.test(String(rawName));
+    if (!looksVideo && ct && ct !== 'application/octet-stream') throw new HttpError(415, 'Only MP4 or WebM videos are allowed');
+    if (Number(req.headers['content-length']) > MAX_VIDEO_UPLOAD) throw new HttpError(413, 'Video is too large (max 25 MB)');
+    const chunks = [];
+    let size = 0;
+    for await (const c of req) {
+      size += c.length;
+      if (size > MAX_VIDEO_UPLOAD) throw new HttpError(413, 'Video is too large (max 25 MB)');
+      chunks.push(c);
+    }
+    const buf = Buffer.concat(chunks);
+    const ext = sniffMedia(buf);
+    if (!ext || !['mp4', 'webm'].includes(ext)) throw new HttpError(415, 'Only valid MP4 or WebM video files are allowed');
+    const safeBase = sanitizeFilename(rawName, 'clip');
+    const name = `${Date.now()}-${safeBase}.${ext}`;
+    fs.mkdirSync(PUBLIC_UPLOADS_DIR, { recursive: true });
+    fs.writeFileSync(path.join(PUBLIC_UPLOADS_DIR, name), buf);
+    const url = `/uploads/${name}`;
+    db.uploads.push({ url, ownerId: user.id, size: buf.length, at: Date.now(), used: false });
+    db.save();
+    return { status: 201, body: { url, kind: 'video', filename: name } };
+  }
+
+  function readUploadFile(name) {
+    // Never allow path traversal; only basename validated by UPLOAD_RE reaches here.
+    const pubPath = path.join(PUBLIC_UPLOADS_DIR, name);
+    if (fs.existsSync(pubPath)) return fs.readFileSync(pubPath);
+    return media.read(name);
+  }
+
   function serveUpload(res, pathname, req) {
     const m = pathname.match(UPLOAD_RE);
-    const buf = m && media.read(`${m[1]}.${m[2]}`);
+    const name = m && `${m[1]}.${m[2]}`;
+    const buf = name && !name.includes('..') ? readUploadFile(name) : null;
     if (!buf) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
     const ct = CONTENT_TYPES[m[2]];
     const range = req?.headers?.range;
@@ -207,6 +273,7 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
   const isSaved = (uid, pid) => Boolean(uid && (db.bookmarks[uid] || []).includes(pid));
   const postView = (p, viewer, { allComments = false } = {}) => ({
     id: p.id, type: p.type, text: p.text, photos: p.photos, ...(p.video && { video: p.video }),
+    ...(p.youtubeUrl && { youtubeUrl: p.youtubeUrl, youtubeId: p.youtubeId || parseYouTubeId(p.youtubeUrl) }),
     ...(p.pinned && { pinned: true }), ...(p.tags?.length && { tags: p.tags }),
     ...(p.noticeId && { noticeId: p.noticeId }),
     createdAt: p.createdAt,
@@ -225,9 +292,21 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
   route('GET', '/api/posts', ({ user, query }) => {
     const type = query.get('type'), author = query.get('author'), q = query.get('q');
     const tag = query.get('tag'), district = query.get('district'), subDistrict = query.get('subDistrict');
+    const boostDistrict = fold(query.get('boostDistrict') || '');
+    const boostSubDistrict = fold(query.get('boostSubDistrict') || '');
     const saved = query.get('saved') === '1';
     const before = Number(query.get('before')) || Infinity;
     const limit = Math.min(Math.max(Number(query.get('limit')) || 10, 1), 30);
+    const boostScore = (p) => {
+      if (!boostDistrict && !boostSubDistrict && before !== Infinity) return 0;
+      const a = userById(p.authorId) || {};
+      let s = 0;
+      if (p.pinned) s += 100;
+      if (p.type === 'official') s += 40;
+      if (boostSubDistrict && fold(a.subDistrict || '') === boostSubDistrict) s += 30;
+      if (boostDistrict && (fold(a.district || '') === boostDistrict || fold(p.district || '') === boostDistrict)) s += 20;
+      return s;
+    };
     const all = db.posts
       .filter((p) => (!type || p.type === type) && (!author || p.authorId === author) && p.createdAt < before)
       .filter((p) => !saved || isSaved(user?.id, p.id))
@@ -238,7 +317,18 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
         if (subDistrict && fold(a.subDistrict || '') !== fold(subDistrict)) return false;
         return matches(q, p.text, a.name || '', a.district || '', a.subDistrict || '', p.tags || []);
       })
-      .sort((a, b) => (!type && !author && before === Infinity ? ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)) : 0) || (b.createdAt - a.createdAt));
+      .sort((a, b) => {
+        if (!type && !author && before === Infinity) {
+          if (boostDistrict || boostSubDistrict) {
+            const diff = boostScore(b) - boostScore(a);
+            if (diff) return diff;
+          } else {
+            const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+            if (pinDiff) return pinDiff;
+          }
+        }
+        return b.createdAt - a.createdAt;
+      });
     const page = all.slice(0, limit);
     return { body: { posts: page.map((p) => postView(p, user)), next: all.length > limit ? page[page.length - 1].createdAt : null } };
   });
@@ -246,17 +336,23 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
   route('GET', '/api/posts/:id', ({ user, params }) => ({ body: postView(findPost(params.id), user, { allComments: true }) }));
 
   route('POST', '/api/posts', ({ user, body }) => {
-    need(user, 'farmer', 'officer', 'mentor', 'vendor');
+    need(user);
     const type = str(body.type || 'update', 'Post type');
     if (!POST_TYPES.includes(type)) throw new HttpError(400, 'Unknown post type');
     if (type === 'official' && user.role !== 'officer') throw new HttpError(403, 'Only Krishi Bhavan officers can publish official posts');
     const text = str(body.text, 'Post', { max: 2200, required: false });
     const photos = takePhotos(user, body.photos, MAX_PHOTOS);
     const videos = body.video ? takePhotos(user, [body.video], 1, { allowVideo: true }) : [];
+    const ytRaw = str(body.youtubeUrl, 'YouTube URL', { max: 300, required: false });
+    const youtubeId = ytRaw ? parseYouTubeId(ytRaw) : null;
+    if (ytRaw && !youtubeId) throw new HttpError(400, 'Enter a valid YouTube link (youtube.com/watch, youtu.be, or youtube.com/shorts)');
     const tags = list(body.tags, 'Tags', { maxItems: 6, max: 30 });
-    if (!text && !photos.length && !videos.length) throw new HttpError(400, 'Write something or add media');
+    if (!text && !photos.length && !videos.length && !youtubeId) throw new HttpError(400, 'Write something or add a photo or video');
+    const isShort = Boolean(ytRaw && /\/shorts\//i.test(ytRaw));
     const p = {
-      id: id(), authorId: user.id, type, text, photos, ...(videos[0] && { video: videos[0] }),
+      id: id(), authorId: user.id, type, text, photos,
+      ...(videos[0] && { video: videos[0] }),
+      ...(youtubeId && { youtubeUrl: isShort ? `https://www.youtube.com/shorts/${youtubeId}` : `https://www.youtube.com/watch?v=${youtubeId}`, youtubeId }),
       ...(tags.length && { tags }), ...(user.role === 'officer' && body.pinned && { pinned: true }),
       likes: [], comments: [], createdAt: Date.now(),
     };
@@ -677,7 +773,20 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
     return { body: { ok: true } };
   });
 
-  return { handleUpload, serveUpload, takePhotos, card, isVeteran, isMentorEligible, applyProfile };
+  const listPostsView = (viewer, query) => {
+    const type = query?.get?.('type'), district = query?.get?.('district'), subDistrict = query?.get?.('subDistrict'), q = query?.get?.('q');
+    return db.posts
+      .filter((p) => !type || p.type === type)
+      .filter((p) => {
+        const a = userById(p.authorId) || {};
+        if (district && fold(a.district || '') !== fold(district) && fold(p.district || '') !== fold(district)) return false;
+        if (subDistrict && fold(a.subDistrict || '') !== fold(subDistrict)) return false;
+        return matches(q, p.text, a.name || '', a.district || '', a.subDistrict || '', p.tags || []);
+      })
+      .map((p) => postView(p, viewer));
+  };
+
+  return { handleUpload, handleVideoUpload, serveUpload, takePhotos, card, isVeteran, isMentorEligible, applyProfile, listPostsView };
 }
 
-module.exports = { registerCommunity, fold, matches, sniffImage, sniffMedia, VETERAN_YEARS };
+module.exports = { registerCommunity, fold, matches, sniffImage, sniffMedia, parseYouTubeId, VETERAN_YEARS };

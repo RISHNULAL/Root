@@ -2,8 +2,8 @@
 // Service worker: app shell works offline; API calls always go to the network,
 // except Knowledge Hub reads, which fall back to the last copy when offline.
 
-const VERSION = 'root-v5';
-const SHELL = ['/', '/index.html', '/styles.css', '/community.js', '/app.js', '/manifest.webmanifest', '/root-logo.png'];
+const VERSION = 'root-v15';
+const SHELL = ['/', '/index.html', '/styles.css', '/kerala-locations.js', '/community.js', '/app.js', '/manifest.webmanifest', '/root-logo.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
@@ -20,7 +20,6 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== location.origin) return; // e.g. Razorpay checkout
   if (url.pathname.startsWith('/uploads/')) return; // photos: browser HTTP cache, keeps the SW cache bounded
-  if (url.pathname.startsWith('/admin')) return; // Admin dashboard must always load fresh from network.
 
   if (url.pathname.startsWith('/api/')) {
     if (url.pathname.startsWith('/api/knowledge') || url.pathname === '/api/meta') {

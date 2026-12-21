@@ -10,7 +10,7 @@ const { addCommunityDemo, ensureHarvestDemo } = require('./demo-community');
 const dataDir = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 if (!process.env.KEEP_DATA) fs.rmSync(dataDir, { recursive: true, force: true });
 
-const { server } = createApp({ dataDir, officerCode: 'KRISHI-DEMO' });
+const { server } = createApp({ dataDir, officerCode: 'KRISHI-DEMO', developerCode: 'ROOT-DEV' });
 
 server.listen(0, async () => {
   const base = `http://127.0.0.1:${server.address().port}/api`;
@@ -28,6 +28,7 @@ server.listen(0, async () => {
   const anu = await reg({ role: 'consumer', name: 'Anu Thomas', district: 'Ernakulam', subDistrict: 'Aluva', place: 'Bank Junction', email: 'buyer@demo.in' });
   const officer = await reg({ role: 'officer', name: 'Sreeja K', district: 'Thrissur', subDistrict: 'Chalakudy', place: 'Krishi Bhavan Office', email: 'officer@demo.in', officerCode: 'KRISHI-DEMO' });
   const vendor = await reg({ role: 'vendor', name: 'GreenRoots Agro & Seeds', farmName: 'GreenRoots Seed Hub', district: 'Thrissur', subDistrict: 'Chalakudy', place: 'Market Road', yearsFarming: 10, crops: 'Paddy Seeds, Vegetable Hybrids, Tillers', bio: 'Authorised KAU seed seller and farm equipment rentals.', email: 'vendor@demo.in' });
+  await reg({ role: 'developer', name: 'Root Admin', district: 'Ernakulam', subDistrict: 'Kochi', place: 'HQ', email: 'dev@demo.in', developerCode: 'ROOT-DEV' });
 
   const list = (t, p) => call('/products', p, t);
   const banana = await list(ravi, { name: 'Nendran banana', category: 'Fruits', unit: 'kg', price: 62, stock: 120, organic: true, harvestDate: '2026-12-08', description: 'Ripe Nendran bananas, naturally ripened without carbide.' });
@@ -59,6 +60,6 @@ server.listen(0, async () => {
   await ensureHarvestDemo(`http://127.0.0.1:${server.address().port}`);
 
   console.log('Demo data loaded. Accounts (password demo1234):');
-  console.log('  farmer@demo.in   (farmer, Thrissur / Chalakudy)\n  farmer2@demo.in  (farmer, Alappuzha / Kuttanad)\n  buyer@demo.in    (consumer, Ernakulam)\n  vendor@demo.in   (seed & agri vendor, Thrissur)\n  officer@demo.in  (Krishibhavan officer, Thrissur)\n  mentor@demo.in   (veteran farmer & mentor, Wayanad)\n  expert@demo.in   (agronomy expert, Thrissur)\n  farmer3@demo.in  (veteran farmer, Palakkad)\n  beginner@demo.in (new farmer, Kozhikode)');
+  console.log('  farmer@demo.in   (farmer, Thrissur / Chalakudy)\n  farmer2@demo.in  (farmer, Alappuzha / Kuttanad)\n  buyer@demo.in    (consumer, Ernakulam)\n  vendor@demo.in   (seed & agri vendor, Thrissur)\n  officer@demo.in  (Krishibhavan officer, Thrissur)\n  dev@demo.in      (developer/admin, code ROOT-DEV)\n  mentor@demo.in   (veteran farmer & mentor, Wayanad)\n  expert@demo.in   (agronomy expert, Thrissur)\n  farmer3@demo.in  (veteran farmer, Palakkad)\n  beginner@demo.in (new farmer, Kozhikode)');
   server.close();
 });

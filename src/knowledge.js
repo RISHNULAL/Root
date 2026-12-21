@@ -10,8 +10,8 @@ module.exports = [
     crop: 'Rice',
     title: 'High-yielding rice varieties for wetland fields',
     summary: 'Short- and medium-duration varieties released by Kerala Agricultural University (KAU).',
-    videoTitle: 'Wetland Paddy Seed Selection & Treatment',
-    videoUrl: 'https://www.youtube-nocookie.com/embed/5dK8kG7N2Y0',
+    videoTitle: 'Salt Water Seed Selection & Treatment',
+    videoUrl: 'https://www.youtube-nocookie.com/embed/DCM4T7CLk-w',
     steps: [
       'Select certified Uma (Mo-16) for 115–120 day main seasons or Jyothi (PTB-39) for quick 110-day turnarounds.',
       'Procure certified seed through your local Krishi Bhavan or authorised seed agencies.',
@@ -96,7 +96,8 @@ module.exports = [
     crop: 'Rice',
     title: 'System of Rice Intensification (SRI)',
     summary: 'Young seedlings, wide spacing and alternate wetting and drying to raise yields with less water and seed.',
-    videoTitle: 'SRI Method: Step-by-Step Field Walkthrough',
+    videoTitle: 'SRI Method: Better Rice Growth with Wider Spacing',
+    videoUrl: 'https://www.youtube-nocookie.com/embed/PRcm0z1E1g8',
     steps: [
       'Raise seedlings on a raised mat nursery and transplant carefully at 8–12 days old.',
       'Plant single seedlings in a 25 × 25 cm square grid.',
@@ -118,7 +119,8 @@ module.exports = [
     crop: 'Vegetables & banana',
     title: 'Drip irrigation and fertigation',
     summary: 'Deliver water and soluble fertiliser directly to the root zone.',
-    videoTitle: 'Setting Up Drip Irrigation & Venturi Fertigation',
+    videoTitle: 'How to Setup Drip Irrigation for Small & Medium Farms',
+    videoUrl: 'https://www.youtube-nocookie.com/embed/Elimzt9l-fg',
     steps: [
       'Fit a screen or disc filter at the main header to prevent emitter clogging.',
       'Lay inline drip laterals along crop rows and match emitter spacing to root zones.',
@@ -140,6 +142,8 @@ module.exports = [
     crop: 'Vegetables',
     title: 'Rain-shelter cultivation for the monsoon',
     summary: 'A simple UV-stabilised polythene roof lets vegetables grow through heavy rain.',
+    videoTitle: 'Modern Polyhouse & Rain-Shelter Farming — Kerala',
+    videoUrl: 'https://www.youtube-nocookie.com/embed/3jJePol_5aM',
     steps: [
       'Erect a sturdy GI pipe or treated bamboo frame with arched roof trusses.',
       'Cover the top with 200-micron UV-stabilised polythene film while leaving sides open.',
@@ -159,6 +163,8 @@ module.exports = [
     crop: 'All crops',
     title: 'Integrated Pest Management (IPM)',
     summary: 'Combine monitoring, biological control and need-based sprays to cut pesticide costs.',
+    videoTitle: 'Organic Farming Methods in Kerala',
+    videoUrl: 'https://www.youtube-nocookie.com/embed/CsaQV7Cn_to',
     steps: [
       'Scout crops weekly to distinguish beneficial insects from pests.',
       'Place pheromone traps (fruit fly / stem borer) and sticky traps early.',
@@ -180,6 +186,8 @@ module.exports = [
     crop: 'All crops',
     title: 'Soil testing and Soil Health Card',
     summary: 'Test soil every 2–3 years and apply lime and nutrients according to the result.',
+    videoTitle: 'Demonstration on Collection of Soil Sample',
+    videoUrl: 'https://www.youtube-nocookie.com/embed/9ygfcwKW1Jk',
     steps: [
       'Clear surface litter and dig a 15 cm V-shaped cut at 10–15 spots across the plot.',
       'Mix the sub-samples in a clean bucket, remove stones, and quarter down to 500 g.',

@@ -9,16 +9,8 @@ const { Blockchain, createWallet, signTransaction, sha256 } = require('./blockch
 const { createRazorpay } = require('./razorpay');
 const { Store } = require('./store');
 const knowledge = require('./knowledge');
-const { registerCommunity, matches, VETERAN_YEARS } = require('./community');
-const { registerAdmin } = require('./admin');
-const {
-  supabase,
-  supabaseAdmin,
-  isSupabaseConfigured,
-  getPublicSupabaseConfig,
-  verifySupabaseToken,
-  fetchAdminAccess,
-} = require('./supabase');
+const { registerCommunity, matches, parseYouTubeId, VETERAN_YEARS } = require('./community');
+const { registerVideos, INTEREST_FIELDS } = require('./videos');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const MIME = {
@@ -26,7 +18,7 @@ const MIME = {
   '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png',
   '.webmanifest': 'application/manifest+json', '.mp4': 'video/mp4', '.webm': 'video/webm',
 };
-const ROLES = ['farmer', 'consumer', 'officer', 'mentor', 'vendor'];
+const ROLES = ['farmer', 'consumer', 'officer', 'mentor', 'vendor', 'developer'];
 const CATEGORIES = ['Fruits', 'Vegetables', 'Grains', 'Seeds', 'Agri-Rentals', 'Spices', 'Dairy', 'Other'];
 const NOTICE_TYPES = ['scheme', 'alert', 'update'];
 const STARTER_CREDIT = 1000;
@@ -38,7 +30,7 @@ class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRISHI-DEMO', razorpay = undefined } = {}) {
+function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRISHI-DEMO', developerCode = 'ROOT-DEV', razorpay = undefined } = {}) {
   if (razorpay === undefined) {
     razorpay = createRazorpay({
       keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET,
@@ -64,79 +56,18 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     const body = `${uid}.${Date.now() + 7 * 864e5}`;
     return `${body}.${sign(body)}`;
   };
-  const hydrateSupabaseUser = async (sbUser) => {
-    const email = (sbUser.email || '').toLowerCase();
-    let user = db.users.find((u) => u.supabaseId === sbUser.id || (email && u.email === email));
-    if (user && !user.supabaseId) {
-      user.supabaseId = sbUser.id;
-      db.save();
-    }
-    if (!user) {
-      const dbClient = supabaseAdmin || supabase;
-      const { data: roleRow } = await dbClient
-        .from('user_roles')
-        .select('role')
-        .eq('user_id', sbUser.id)
-        .limit(1)
-        .maybeSingle();
-      const { data: profileRow } = await dbClient
-        .from('profiles')
-        .select('name')
-        .eq('id', sbUser.id)
-        .maybeSingle();
-      const w = createWallet();
-      user = {
-        id: id(),
-        supabaseId: sbUser.id,
-        name: profileRow?.name || sbUser.user_metadata?.name || email.split('@')[0] || 'User',
-        email,
-        role: roleRow?.role || 'consumer',
-        district: '',
-        subDistrict: '',
-        place: '',
-        farmName: '',
-        createdAt: Date.now(),
-        ...w,
-      };
-      db.users.push(user);
-      db.save();
-    }
-    return user;
-  };
-
-  const userFromToken = async (token) => {
+  const userFromToken = (token) => {
     if (!token) return null;
-    if (isSupabaseConfigured()) {
-      const sbUser = await verifySupabaseToken(token);
-      if (!sbUser) return null;
-      return hydrateSupabaseUser(sbUser);
-    }
     const [uid, exp, sig] = token.split('.');
     if (!sig || sign(`${uid}.${exp}`) !== sig || Number(exp) < Date.now()) return null;
     return db.users.find((u) => u.id === uid) || null;
-  };
-
-  const buildAdminMeta = async (user) => {
-    if (!user) return { isAdmin: false, isSuperAdmin: false, roles: [], permissions: [] };
-    if (isSupabaseConfigured() && user.supabaseId) {
-      return fetchAdminAccess(user.supabaseId);
-    }
-    if (user.role === 'admin') {
-      return {
-        isAdmin: true,
-        isSuperAdmin: true,
-        roles: [{ slug: 'super_admin', name: 'Super Admin' }],
-        permissions: ['*'],
-      };
-    }
-    return { isAdmin: false, isSuperAdmin: false, roles: [], permissions: [] };
   };
   const wallet = (u) => ({ address: u.address, publicKey: u.publicKey, privateKey: u.privateKey });
   const publicUser = (u) => ({
     id: u.id, name: u.name, email: u.email, role: u.role, district: u.district,
     subDistrict: u.subDistrict || '', place: u.place || '',
     farmName: u.farmName || '', address: u.address, balance: chain.balanceOf(u.address),
-    yearsFarming: u.yearsFarming ?? null, crops: u.crops || [], bio: u.bio || '',
+    yearsFarming: u.yearsFarming ?? null, crops: u.crops || [], interests: u.interests || [], bio: u.bio || '',
     veteran: u.role === 'farmer' && Number(u.yearsFarming) >= VETERAN_YEARS,
     isMentor: u.role === 'mentor' || (u.role === 'farmer' && Number(u.yearsFarming) >= VETERAN_YEARS),
   });
@@ -183,26 +114,19 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     routes.push({ method, re, keys, handler });
   };
 
-  route('POST', '/api/register', async ({ body }) => {
+  route('POST', '/api/register', ({ body }) => {
     const role = str(body.role, 'Role');
     if (!ROLES.includes(role)) throw new HttpError(400, 'Unknown role');
     if (role === 'officer' && body.officerCode !== officerCode) throw new HttpError(403, 'Invalid Krishibhavan officer code');
+    if (role === 'developer' && body.developerCode !== developerCode) throw new HttpError(403, 'Invalid developer access code');
     const email = str(body.email, 'Email').toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new HttpError(400, 'Enter a valid email');
     if (db.users.some((u) => u.email === email)) throw new HttpError(409, 'An account with this email already exists');
     const password = str(body.password, 'Password', { normalize: false });
     if (password.length < 6) throw new HttpError(400, 'Password must be at least 6 characters');
-    let supabaseId = null;
-    let token = null;
-    if (isSupabaseConfigured()) {
-      const { data, error } = await supabase.auth.signUp({ email, password });
-      if (error) throw new HttpError(400, error.message || 'Registration failed');
-      supabaseId = data.user?.id || null;
-      token = data.session?.access_token || null;
-    }
     const w = createWallet();
     const user = {
-      id: id(), supabaseId, name: str(body.name, 'Name', { max: 80 }), email, role,
+      id: id(), name: str(body.name, 'Name', { max: 80 }), email, role,
       district: str(body.district, 'District', { max: 60 }),
       subDistrict: str(body.subDistrict, 'Sub-District', { max: 80, required: false }),
       place: str(body.place, 'Place', { max: 100, required: false }),
@@ -215,137 +139,32 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     if (role === 'consumer' && !razorpay) {
       chain.commit([signTransaction({ type: 'FAUCET', data: { to: user.address, amount: STARTER_CREDIT, reason: 'Welcome credit' } })]);
     }
-    return { status: 201, body: { token: token || issueToken(user.id), user: publicUser(user) } };
+    return { status: 201, body: { token: issueToken(user.id), user: publicUser(user) } };
   });
 
-  route('POST', '/api/login', async ({ body }) => {
+  route('POST', '/api/login', ({ body }) => {
     const email = str(body.email, 'Email').toLowerCase();
-    const password = String(body.password || '');
-    if (!password) throw new HttpError(400, 'Password is required');
-    if (isSupabaseConfigured()) {
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error || !data?.session || !data?.user) throw new HttpError(401, 'Wrong email or password');
-      const user = await hydrateSupabaseUser(data.user);
-      const admin = await buildAdminMeta(user);
-      if (supabaseAdmin) {
-        supabaseAdmin
-          .from('profiles')
-          .update({ last_active_at: new Date().toISOString() })
-          .eq('id', data.user.id)
-          .then(() => {})
-          .catch(() => {});
-      }
-      return {
-        body: {
-          token: data.session.access_token,
-          refreshToken: data.session.refresh_token,
-          expiresAt: data.session.expires_at,
-          user: publicUser(user),
-          admin,
-        },
-      };
-    }
     const user = db.users.find((u) => u.email === email);
-    if (!user || !checkPassword(password, user.password)) throw new HttpError(401, 'Wrong email or password');
-    return {
-      body: {
-        token: issueToken(user.id),
-        refreshToken: null,
-        expiresAt: Math.floor((Date.now() + 7 * 864e5) / 1000),
-        user: publicUser(user),
-        admin: await buildAdminMeta(user),
-      },
-    };
+    if (!user || !checkPassword(String(body.password || ''), user.password)) throw new HttpError(401, 'Wrong email or password');
+    let changed = false;
+    const d = str(body.district, 'District', { max: 60, required: false });
+    const sd = str(body.subDistrict, 'Sub-District', { max: 80, required: false });
+    if (d && (!user.district || body.updateLocation)) { user.district = d; changed = true; }
+    if (sd && (!user.subDistrict || body.updateLocation)) { user.subDistrict = sd; changed = true; }
+    if (changed) db.save();
+    return { body: { token: issueToken(user.id), user: publicUser(user) } };
   });
 
-  route('POST', '/api/refresh', async ({ body }) => {
-    if (!isSupabaseConfigured()) throw new HttpError(501, 'Session refresh requires Supabase Auth');
-    const refreshToken = str(body.refreshToken, 'Refresh token', { max: 2048, normalize: false });
-    const { data, error } = await supabase.auth.refreshSession({ refresh_token: refreshToken });
-    if (error || !data?.session || !data?.user) throw new HttpError(401, 'Session expired. Please sign in again.');
-    const user = await hydrateSupabaseUser(data.user);
-    const admin = await buildAdminMeta(user);
-    return {
-      body: {
-        token: data.session.access_token,
-        refreshToken: data.session.refresh_token,
-        expiresAt: data.session.expires_at,
-        user: publicUser(user),
-        admin,
-      },
-    };
-  });
+  route('GET', '/api/me', ({ user }) => { need(user); return { body: publicUser(user) }; });
 
-  route('POST', '/api/logout', async ({ headers }) => {
-    if (isSupabaseConfigured()) {
-      const auth = headers.authorization || '';
-      const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
-      if (token && supabaseAdmin?.auth?.admin?.signOut) {
-        try { await supabaseAdmin.auth.admin.signOut(token); } catch { /* best-effort */ }
-      }
-    }
-    return { body: { ok: true } };
-  });
-
-  route('POST', '/api/forgot-password', async ({ body }) => {
-    const email = str(body.email, 'Email').toLowerCase();
-    if (!isSupabaseConfigured()) {
-      throw new HttpError(501, 'Password reset requires Supabase Auth');
-    }
-    const redirectTo = body.redirectTo ? String(body.redirectTo) : undefined;
-    const { error } = await supabase.auth.resetPasswordForEmail(email, redirectTo ? { redirectTo } : undefined);
-    if (error) throw new HttpError(400, error.message || 'Could not send reset email');
-    return { body: { ok: true, message: 'Password reset email sent if account exists' } };
-  });
-
-  route('POST', '/api/reset-password', async ({ body, headers }) => {
-    if (!isSupabaseConfigured()) {
-      throw new HttpError(501, 'Password reset requires Supabase Auth');
-    }
-    const auth = headers.authorization || '';
-    const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
-    if (!token) throw new HttpError(401, 'Recovery access token required');
-    const password = str(body.password, 'Password', { normalize: false });
-    if (password.length < 6) throw new HttpError(400, 'Password must be at least 6 characters');
-    const { error: sessionErr } = await supabase.auth.setSession({ access_token: token, refresh_token: body.refreshToken || '' });
-    if (sessionErr) throw new HttpError(401, 'Invalid or expired recovery token');
-    const { error } = await supabase.auth.updateUser({ password });
-    if (error) throw new HttpError(400, error.message || 'Could not update password');
-    return { body: { ok: true, message: 'Password updated successfully' } };
-  });
-
-  route('GET', '/api/me', async ({ user }) => {
-    need(user);
-    const admin = await buildAdminMeta(user);
-    return { body: { ...publicUser(user), admin } };
-  });
-
-  route('GET', '/api/health', () => ({ body: { ok: true, blocks: chain.chain.length, supabase: isSupabaseConfigured() } }));
-
-  route('GET', '/api/admin/overview', async ({ user }) => {
-    need(user);
-    const admin = await buildAdminMeta(user);
-    if (!admin.isAdmin) throw new HttpError(403, 'Admin access required');
-    return {
-      body: {
-        users: db.users.map(publicUser),
-        products: db.products,
-        orders: db.orders,
-        notices: db.notices,
-        posts: db.posts,
-        blocks: chain.chain.length,
-        admin,
-      },
-    };
-  });
+  route('GET', '/api/health', () => ({ body: { ok: true, blocks: chain.chain.length } }));
 
   route('GET', '/api/meta', () => {
     const districts = [...new Set(db.users.map((u) => u.district).filter(Boolean))].sort();
     const subDistricts = [...new Set(db.users.map((u) => u.subDistrict).filter(Boolean))].sort();
     return { body: {
-      categories: CATEGORIES, noticeTypes: NOTICE_TYPES, roles: ROLES, districts, subDistricts,
+      categories: CATEGORIES, noticeTypes: NOTICE_TYPES, roles: ROLES, districts, subDistricts, interestFields: INTEREST_FIELDS,
       payments: razorpay ? { mode: 'razorpay', testMode: razorpay.testMode, keyId: razorpay.keyId } : { mode: 'wallet' },
-      supabase: getPublicSupabaseConfig(),
     } };
   });
 
@@ -354,6 +173,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     const farmer = db.users.find((u) => u.id === p.farmerId) || {};
     return {
       ...p, photos: p.photos || [], wholeUnits: wholeUnits(p.unit),
+      ...(p.youtubeUrl && { youtubeUrl: p.youtubeUrl, youtubeId: p.youtubeId || parseYouTubeId(p.youtubeUrl) }),
       farmerName: farmer.name, farmName: farmer.farmName, farmerAddress: farmer.address,
       sellerRole: farmer.role || 'farmer',
       subDistrict: p.subDistrict || farmer.subDistrict || '',
@@ -397,12 +217,16 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     const category = str(body.category, 'Category');
     if (!CATEGORIES.includes(category)) throw new HttpError(400, 'Unknown category');
     const photos = community.takePhotos(user, body.photos, 4);
+    const ytRaw = str(body.youtubeUrl, 'YouTube URL', { max: 300, required: false });
+    const youtubeId = ytRaw ? parseYouTubeId(ytRaw) : null;
+    if (ytRaw && !youtubeId) throw new HttpError(400, 'Enter a valid YouTube link');
     const p = {
       id: id(), farmerId: user.id, name: str(body.name, 'Name', { max: 80 }), category,
       description: str(body.description, 'Description', { max: 600, required: false }),
       unit: str(body.unit, 'Unit', { max: 20 }), price: num(body.price, 'Price', { min: 0.01 }),
       stock: num(body.stock, 'Stock', { min: 0 }), harvestDate: harvestDate(body.harvestDate),
       organic: Boolean(body.organic), photos,
+      ...(youtubeId && { youtubeUrl: `https://www.youtube.com/watch?v=${youtubeId}`, youtubeId }),
       district: user.district, subDistrict: user.subDistrict || '', place: user.place || '',
       active: true, createdAt: Date.now(),
     };
@@ -423,6 +247,13 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     if (body.price !== undefined) p.price = num(body.price, 'Price', { min: 0.01 });
     if (body.stock !== undefined) p.stock = num(body.stock, 'Stock', { min: 0 });
     if (body.active !== undefined) p.active = Boolean(body.active);
+    if (body.youtubeUrl !== undefined) {
+      const ytRaw = str(body.youtubeUrl, 'YouTube URL', { max: 300, required: false });
+      const youtubeId = ytRaw ? parseYouTubeId(ytRaw) : null;
+      if (ytRaw && !youtubeId) throw new HttpError(400, 'Enter a valid YouTube link');
+      if (youtubeId) { p.youtubeUrl = `https://www.youtube.com/watch?v=${youtubeId}`; p.youtubeId = youtubeId; }
+      else { delete p.youtubeUrl; delete p.youtubeId; }
+    }
     const newHarvest = body.harvestDate === undefined ? p.harvestDate : harvestDate(body.harvestDate);
     if (body.price !== undefined) {
       chain.commit([signTransaction({ type: 'PRICE_UPDATED', data: { productId: p.id, price: p.price } }, wallet(user))]);
@@ -613,6 +444,11 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
 
   route('GET', '/api/officer/stats', ({ user }) => {
     need(user, 'officer');
+    const recipients = db.users.filter((u) => ['farmer', 'mentor', 'vendor'].includes(u.role));
+    const unreadOutreach = db.notices.reduce((sum, n) => {
+      const target = recipients.filter((u) => n.district === 'ALL' || u.district.toLowerCase() === n.district.toLowerCase());
+      return sum + target.filter((u) => !(db.reads[u.id] || []).includes(n.id)).length;
+    }, 0);
     return { body: {
       farmers: db.users.filter((u) => u.role === 'farmer').length,
       vendors: db.users.filter((u) => u.role === 'vendor').length,
@@ -622,6 +458,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
       totalOrders: db.orders.length,
       notices: db.notices.length,
       alerts: db.notices.filter((n) => n.type === 'alert').length,
+      unreadOutreach,
       workListings: db.workers.filter((w) => w.status === 'open').length,
     } };
   });
@@ -670,23 +507,162 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     return { body: { ok: true } };
   });
 
+  // Public stories feed (latest Krishi Bhavan updates shown in the Stories bar).
+  route('GET', '/api/stories', ({ user, query }) => {
+    const district = query.get('district') || (user && user.role !== 'officer' && user.role !== 'developer' ? user.district : '');
+    const list = db.notices
+      .filter((n) => !district || n.district === 'ALL' || n.district.toLowerCase() === district.toLowerCase())
+      .sort((a, b) => (b.pinned - a.pinned) || (b.createdAt - a.createdAt))
+      .slice(0, 12)
+      .map((n) => noticeView(n, user));
+    return { body: list };
+  });
+
   // ----- knowledge hub -----
+  const knowledgeWithSettings = (k) => {
+    const override = db.settings.learnVideos?.[k.id];
+    if (!override) return k;
+    const ytId = parseYouTubeId(override);
+    return { ...k, videoUrl: ytId ? `https://www.youtube-nocookie.com/embed/${ytId}` : k.videoUrl, youtubeUrl: ytId ? `https://www.youtube.com/watch?v=${ytId}` : undefined, youtubeId: ytId || undefined };
+  };
   route('GET', '/api/knowledge', ({ query }) => {
     const q = (query.get('q') || '').toLowerCase();
     const type = query.get('type');
     return { body: knowledge
       .filter((k) => !type || k.type === type)
       .filter((k) => !q || [k.title, k.crop, k.summary, k.tags.join(' '), k.body.join(' ')].join(' ').toLowerCase().includes(q))
+      .map(knowledgeWithSettings)
       .map(({ body, ...k }) => k) };
   });
   route('GET', '/api/knowledge/:id', ({ params }) => {
     const k = knowledge.find((x) => x.id === params.id);
     if (!k) throw new HttpError(404, 'Article not found');
-    return { body: k };
+    return { body: knowledgeWithSettings(k) };
+  });
+
+  // ----- UI settings & developer control panel -----
+  const publicSettings = () => ({
+    tagline: db.settings.tagline,
+    bannerText: db.settings.bannerText,
+    bannerActive: Boolean(db.settings.bannerActive),
+    learnVideos: db.settings.learnVideos || {},
+    featuredVideos: db.settings.featuredVideos || [],
+  });
+
+  const cleanFeaturedVideos = (rawList) => {
+    if (!Array.isArray(rawList)) throw new HttpError(400, 'Featured videos must be a list');
+    if (rawList.length > 24) throw new HttpError(400, 'Up to 24 featured videos allowed');
+    return rawList.map((item, idx) => {
+      if (!item || typeof item !== 'object') throw new HttpError(400, `Invalid video entry at #${idx + 1}`);
+      const title = str(item.title, 'Video title', { max: 140 });
+      const topic = str(item.topic || 'Agriculture', 'Topic', { max: 40, required: false }) || 'Agriculture';
+      const channel = str(item.channel || '', 'Channel', { max: 60, required: false });
+      const ytRaw = str(item.youtubeUrl || item.url || '', 'YouTube URL', { max: 300 });
+      const ytId = parseYouTubeId(ytRaw);
+      if (!ytId) throw new HttpError(400, `Invalid YouTube URL for "${title}"`);
+      return {
+        id: item.id && typeof item.id === 'string' ? item.id.slice(0, 40) : id(),
+        topic, title, channel,
+        youtubeUrl: `https://www.youtube.com/watch?v=${ytId}`,
+        youtubeId: ytId,
+      };
+    });
+  };
+
+  route('GET', '/api/settings', () => ({ body: publicSettings() }));
+
+  route('PUT', '/api/featured-videos', ({ user, body }) => {
+    need(user, 'officer', 'developer');
+    const next = cleanFeaturedVideos(body.videos);
+    db.data.settings = { ...publicSettings(), featuredVideos: next };
+    db.save();
+    return { body: { featuredVideos: next } };
+  });
+
+  route('POST', '/api/featured-videos', ({ user, body }) => {
+    need(user, 'officer', 'developer');
+    const [entry] = cleanFeaturedVideos([body]);
+    const list = [...(db.settings.featuredVideos || [])];
+    list.unshift(entry);
+    db.data.settings = { ...publicSettings(), featuredVideos: list.slice(0, 24) };
+    db.save();
+    return { status: 201, body: { video: entry, featuredVideos: db.data.settings.featuredVideos } };
+  });
+
+  route('DELETE', '/api/featured-videos/:id', ({ user, params }) => {
+    need(user, 'officer', 'developer');
+    const list = (db.settings.featuredVideos || []).filter((v) => v.id !== params.id);
+    db.data.settings = { ...publicSettings(), featuredVideos: list };
+    db.save();
+    return { body: { featuredVideos: list } };
+  });
+
+  route('GET', '/api/developer/status', ({ user }) => {
+    need(user, 'developer');
+    const integrity = chain.verify();
+    return { body: {
+      ok: true,
+      nodeVersion: process.version,
+      uptimeSec: Math.round(process.uptime()),
+      payments: razorpay ? { mode: 'razorpay', testMode: razorpay.testMode, keyConfigured: true } : { mode: 'wallet', testMode: true, keyConfigured: false },
+      chain: { height: chain.chain.length, difficulty: chain.difficulty, valid: integrity.valid, reason: integrity.reason || null },
+      counts: {
+        users: db.users.length,
+        farmers: db.users.filter((u) => u.role === 'farmer').length,
+        vendors: db.users.filter((u) => u.role === 'vendor').length,
+        mentors: db.users.filter((u) => community.isMentorEligible(u)).length,
+        officers: db.users.filter((u) => u.role === 'officer').length,
+        developers: db.users.filter((u) => u.role === 'developer').length,
+        products: db.products.length,
+        activeListings: db.products.filter((p) => p.active && p.stock > 0).length,
+        orders: db.orders.length,
+        posts: db.posts.length,
+        notices: db.notices.length,
+        topics: db.topics.length,
+        seeds: db.seeds.length,
+        workers: db.workers.length,
+        videos: db.videos.length,
+      },
+      settings: publicSettings(),
+      articles: knowledge.map((k) => ({ id: k.id, title: k.title, crop: k.crop, defaultVideoUrl: k.videoUrl || '' })),
+    } };
+  });
+
+  route('PUT', '/api/developer/settings', ({ user, body }) => {
+    need(user, 'developer');
+    const next = { ...publicSettings() };
+    if (body.tagline !== undefined) next.tagline = str(body.tagline, 'App tagline', { max: 120 });
+    if (body.bannerText !== undefined) next.bannerText = str(body.bannerText, 'Announcement banner', { max: 240, required: false });
+    if (body.bannerActive !== undefined) next.bannerActive = Boolean(body.bannerActive);
+    if (body.learnVideos !== undefined) {
+      if (!body.learnVideos || typeof body.learnVideos !== 'object' || Array.isArray(body.learnVideos)) {
+        throw new HttpError(400, 'Learn Hub video map must be an object');
+      }
+      const cleaned = {};
+      for (const [articleId, url] of Object.entries(body.learnVideos)) {
+        if (!knowledge.some((k) => k.id === articleId)) continue;
+        const val = str(url, `Video URL for ${articleId}`, { max: 300, required: false });
+        if (!val) continue;
+        const ytId = parseYouTubeId(val);
+        if (!ytId) throw new HttpError(400, `Invalid YouTube URL for "${articleId}"`);
+        cleaned[articleId] = `https://www.youtube.com/watch?v=${ytId}`;
+      }
+      next.learnVideos = cleaned;
+    }
+    if (body.featuredVideos !== undefined) next.featuredVideos = cleanFeaturedVideos(body.featuredVideos);
+    db.data.settings = next;
+    db.save();
+    return { body: publicSettings() };
   });
 
   const community = registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, harvestDate });
-  registerAdmin({ route, db, chain, HttpError, need, publicUser, id, buildAdminMeta, str });
+  registerVideos({
+    route, db, HttpError, str, need, id,
+    card: community.card,
+    takePhotos: community.takePhotos,
+    userById: (uid) => db.users.find((u) => u.id === uid),
+    getPosts: (viewer, query) => community.listPostsView(viewer, query),
+  });
 
   // ---------- server ----------
   async function readBody(req) {
@@ -703,12 +679,10 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
   }
 
   function serveStatic(req, res, pathname) {
-    // Clean SPA routes: /admin and /admin/* serve the independent Admin Dashboard shell.
-    const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
     const file = path.normalize(path.join(PUBLIC_DIR, pathname === '/' ? 'index.html' : pathname));
-    const found = !isAdminRoute && file.startsWith(PUBLIC_DIR + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile();
-    if (!found && !isAdminRoute && path.extname(pathname)) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
-    const target = found ? file : path.join(PUBLIC_DIR, isAdminRoute ? 'admin.html' : 'index.html');
+    const found = file.startsWith(PUBLIC_DIR + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile();
+    if (!found && path.extname(pathname)) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
+    const target = found ? file : path.join(PUBLIC_DIR, 'index.html');
     const ext = path.extname(target);
     const stat = fs.statSync(target);
     const range = req.headers.range;
@@ -736,18 +710,33 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     fs.createReadStream(target).pipe(res);
   }
 
+  const CORS = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  };
+
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
+    if (req.method === 'OPTIONS' && url.pathname.startsWith('/api/')) {
+      res.writeHead(204, CORS);
+      return res.end();
+    }
     if (url.pathname.startsWith('/uploads/')) return community.serveUpload(res, url.pathname, req);
     if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url.pathname);
     const send = (status, body) => {
-      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...CORS });
       res.end(JSON.stringify(body));
     };
     try {
       if (req.method === 'POST' && url.pathname === '/api/uploads') {
         const auth = req.headers.authorization || '';
-        const out = await community.handleUpload(req, await userFromToken(auth.startsWith('Bearer ') ? auth.slice(7) : null));
+        const out = await community.handleUpload(req, userFromToken(auth.startsWith('Bearer ') ? auth.slice(7) : null));
+        return send(out.status, out.body);
+      }
+      if (req.method === 'POST' && (url.pathname === '/api/upload' || url.pathname === '/api/videos/upload')) {
+        const auth = req.headers.authorization || '';
+        const out = await community.handleVideoUpload(req, userFromToken(auth.startsWith('Bearer ') ? auth.slice(7) : null));
         return send(out.status, out.body);
       }
       for (const r of routes) {
@@ -756,7 +745,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
         if (!m) continue;
         const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
         const auth = req.headers.authorization || '';
-        const user = await userFromToken(auth.startsWith('Bearer ') ? auth.slice(7) : null);
+        const user = userFromToken(auth.startsWith('Bearer ') ? auth.slice(7) : null);
         const { raw = '', json = {} } = ['POST', 'PATCH', 'PUT'].includes(req.method) ? await readBody(req) : {};
         const out = await r.handler({ user, body: json || {}, raw, headers: req.headers, params, query: url.searchParams });
         return send(out.status || 200, out.body);

@@ -1,3 +1,14 @@
 node_modules/
 data/
+public/uploads/
 .env
+secret.key
+*.log
+
+# Flutter build artifacts
+root_flutter/build/
+root_flutter/.dart_tool/
+
+env.env
+*.env
+!.env.example

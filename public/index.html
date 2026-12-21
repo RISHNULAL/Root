@@ -53,26 +53,45 @@
       }
     })();
   </script>
+
   <aside id="sidebar" class="sidebar" aria-label="Primary navigation">
     <a href="#/feeds" class="brand sidebar-brand" aria-label="root home">
       <span class="brand-mark"><img src="/root-logo.png" alt="" width="36" height="36"></span>
-      <span><span class="brand-name">root</span><span class="brand-sub">FARMER &amp; KRISHI BHAVAN NETWORK</span></span>
+      <span class="brand-text"><span class="brand-name">root</span><span class="brand-sub" id="brand-tagline">FARMER &amp; KRISHI BHAVAN NETWORK</span></span>
     </a>
-    <nav id="sidebar-nav" class="sidebar-nav" aria-label="Modules"></nav>
+    <div class="sidebar-search">
+      <svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
+      <input id="sidebar-q" type="search" placeholder="Search feeds, crops…" aria-label="Search feeds, crops, Krishi Bhavan notices">
+    </div>
+    <nav id="sidebar-nav" class="sidebar-nav" aria-label="Navigation"></nav>
     <div id="sidebar-footer" class="sidebar-footer"></div>
   </aside>
+
   <div class="app-shell">
     <header class="topbar">
       <a href="#/feeds" class="brand" aria-label="root home"><span class="brand-mark"><img src="/root-logo.png" alt="" width="34" height="34"></span><span>root</span></a>
       <button id="install" class="btn secondary small" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></svg>Install</button>
+      <button id="top-search-btn" class="icon-btn" type="button" aria-label="Search feeds" aria-expanded="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg></button>
+      <button id="top-create-btn" class="icon-btn" type="button" aria-label="Create post"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M12 8v8"/><path d="M8 12h8"/></svg></button>
       <a id="notif-btn" class="icon-btn" href="#/inbox" aria-label="Notifications"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6.5 10a5.5 5.5 0 0 1 11 0c0 5 2 6.5 2 6.5H4.5s2-1.5 2-6.5"/><path d="M10 19.5a2.2 2.2 0 0 0 4 0"/></svg><span id="notif-dot" class="dot" hidden></span></a>
     </header>
+    <div id="mobile-search-bar" class="mobile-search-bar" hidden>
+      <div class="search"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><input id="mobile-q" type="search" placeholder="Search feeds, crops, Krishi Bhavan notices…" aria-label="Search feeds"></div>
+    </div>
     <div id="offline" class="offline" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m3 3 18 18"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M5 12.8a10 10 0 0 1 4.6-2.5"/><path d="M19 12.8a10 10 0 0 0-2.3-1.6"/><path d="M2 8.8a15 15 0 0 1 4.2-2.6"/><path d="M22 8.8a15 15 0 0 0-11.2-3.7"/><path d="M12 20h.01"/></svg>You’re offline. Some features need a connection.</div>
-    <main id="view" aria-live="polite"></main>
+    <div id="app-banner" class="app-banner" hidden></div>
+    <div id="workspace" class="workspace">
+      <main id="view" aria-live="polite"></main>
+      <aside id="right-rail" class="right-rail" aria-label="Account and nearby farmers" hidden></aside>
+    </div>
   </div>
+
   <nav id="tabbar" class="tabbar" aria-label="Main"></nav>
+  <a id="msg-pill" class="msg-pill" href="#/messages" aria-label="Messages" hidden></a>
   <div id="toast" role="status"></div>
   <dialog id="modal"><div class="sheet-head" aria-hidden="true"><div class="sheet-handle"></div></div><div id="modal-body"></div></dialog>
+  <dialog id="story-modal" class="story-modal" aria-label="Krishi Bhavan Story"></dialog>
+  <script src="/kerala-locations.js"></script>
   <script src="/community.js"></script>
   <script src="/app.js"></script>
 </body>

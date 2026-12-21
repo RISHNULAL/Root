@@ -8,8 +8,680 @@ const POST_TYPES = {
   seed: ['Seed poster', 'amber', 'seed'],
   method: ['Method', '', 'sliders'],
 };
-const ROLE_LABEL = { farmer: 'Farmer', consumer: 'Buyer', officer: 'Krishi Bhavan', mentor: 'Expert / Mentor', vendor: 'Seed & Agri Vendor' };
+const ROLE_LABEL = { farmer: 'Farmer', consumer: 'Buyer', officer: 'Krishi Bhavan', mentor: 'Expert / Mentor', vendor: 'Seed & Agri Vendor', developer: 'Developer / Admin' };
 const THREAD_STATUS = { pending: ['Pending', 'amber'], active: ['Active', ''], declined: ['Declined', 'grey'], cancelled: ['Cancelled', 'grey'], ended: ['Ended', 'grey'] };
+
+function parseYouTubeId(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  let u;
+  try { u = new URL(raw.trim()); } catch { return null; }
+  const host = u.hostname.replace(/^www\.|^m\./, '').toLowerCase();
+  let id = null;
+  if (host === 'youtu.be') id = u.pathname.slice(1).split('/')[0];
+  else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+    if (u.pathname === '/watch') id = u.searchParams.get('v');
+    else {
+      const m = u.pathname.match(/^\/(?:shorts|embed|live)\/([^/?#]+)/);
+      if (m) id = m[1];
+    }
+  }
+  return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+}
+
+function youtubeCard(url, title = 'Watch video') {
+  const id = parseYouTubeId(url);
+  if (!id) return '';
+  const watchUrl = `https://www.youtube.com/watch?v=${id}`;
+  const thumb = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+  return `<div class="yt-card" data-yt-id="${id}">
+    <div class="yt-slot">
+      <button type="button" class="yt-thumb-wrap" data-yt-play="${id}" aria-label="Play ${esc(title)}">
+        <img src="${thumb}" alt="${esc(title)}" loading="lazy" decoding="async">
+        <span class="yt-play"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></span></span>
+      </button>
+    </div>
+    <div class="yt-bar">
+      <span class="yt-label">${icon('video')}YouTube Video</span>
+      <a class="btn secondary small" href="${esc(watchUrl)}" target="_blank" rel="noopener noreferrer">Watch on YouTube${icon('external')}</a>
+    </div>
+  </div>`;
+}
+
+function featuredVideosHtml(videos = [], { compact = false, title = 'Curated Agriculture Videos', subtitle = 'Play tutorials directly inside root or watch on YouTube.', canAdd = false } = {}) {
+  if (!videos.length && !canAdd) return '';
+  const list = compact ? videos.slice(0, 4) : videos;
+  return `<section class="featured-videos ${compact ? 'compact' : 'section'}" aria-label="${esc(title)}">
+    <div class="fv-head">
+      <div>
+        <h2>${esc(title)}</h2>
+        ${subtitle ? `<p class="muted small" style="margin:.1rem 0 0">${esc(subtitle)}</p>` : ''}
+      </div>
+      <div class="row" style="gap:.4rem">
+        ${canAdd ? `<button type="button" class="btn secondary small" data-add-fvid="1">${icon('plus')}Add video</button>` : ''}
+        ${compact ? '<a class="link small" href="#/knowledge">See all →</a>' : ''}
+      </div>
+    </div>
+    <div class="fv-grid ${compact ? 'scroller' : ''}">
+      ${list.map((v) => `
+        <article class="card fv-card">
+          ${youtubeCard(v.youtubeUrl || `https://www.youtube.com/watch?v=${v.youtubeId}`, v.title)}
+          <div class="fv-body">
+            <div class="row spread" style="gap:.35rem">
+              <span class="tag">${esc(v.topic || 'Agriculture')}</span>
+              ${v.channel ? `<span class="muted small">${esc(v.channel)}</span>` : ''}
+            </div>
+            <h3>${esc(v.title)}</h3>
+          </div>
+        </article>`).join('')}
+    </div>
+  </section>`;
+}
+
+function addFeaturedVideoSheet(onDone) {
+  openModal(`<h2>Add Featured Agriculture Video</h2>
+    <p class="muted small">Paste any YouTube link (watch, youtu.be, or shorts). It appears in Learn Hub and Home / Feed.</p>
+    <form class="form" id="fvf">
+      <div><label for="fv-title">Video title</label><input id="fv-title" name="title" required maxlength="140" placeholder="e.g. Drip Fertigation Setup for Banana"></div>
+      <div class="two">
+        <div><label for="fv-topic">Topic</label><input id="fv-topic" name="topic" maxlength="40" value="SRI Paddy" placeholder="e.g. Soil Testing"></div>
+        <div><label for="fv-chan">Channel / Source <span class="muted">(optional)</span></label><input id="fv-chan" name="channel" maxlength="60" placeholder="e.g. KAU Kerala"></div>
+      </div>
+      <div><label for="fv-url">YouTube Video URL</label><input id="fv-url" name="youtubeUrl" type="url" required placeholder="https://www.youtube.com/watch?v=..."></div>
+      <div id="fv-prev" class="yt-preview-host"></div>
+      <button class="btn block" type="submit">${icon('plus')}Save featured video</button>
+    </form>`);
+  const f = $('#fvf');
+  const prev = $('#fv-prev');
+  bindYouTubePlayers(prev);
+  f.youtubeUrl.addEventListener('input', () => {
+    const val = f.youtubeUrl.value.trim();
+    const id = parseYouTubeId(val);
+    prev.innerHTML = id ? youtubeCard(val, 'Preview') : val ? '<p class="small bad" style="margin:0">Enter a valid YouTube link.</p>' : '';
+  });
+  onSubmit(f, async (d) => {
+    if (!parseYouTubeId(d.youtubeUrl)) throw new Error('Enter a valid YouTube URL');
+    const r = await api('/featured-videos', { method: 'POST', body: d });
+    state.settings.featuredVideos = r.featuredVideos;
+    closeModal(); toast('Featured video added'); onDone?.(r.featuredVideos);
+  });
+}
+
+const INTEREST_FIELDS = [
+  'Paddy', 'Banana', 'Coconut', 'Spices', 'Vegetables', 'Organic',
+  'Drip Irrigation', 'Soil Testing', 'Pest Control', 'Polyhouse', 'Dairy', 'Machinery',
+];
+
+const prefsStore = (() => {
+  const KEY = 'root_prefs';
+  const load = () => {
+    try { return { interests: [], recentViews: [], searches: [], ...JSON.parse(localStorage.getItem(KEY) || '{}') }; }
+    catch { return { interests: [], recentViews: [], searches: [] }; }
+  };
+  const save = (p) => { try { localStorage.setItem(KEY, JSON.stringify(p)); } catch {} };
+  return {
+    get: load,
+    setInterests(list) { const p = load(); p.interests = list; save(p); },
+    addView(kind, id, category, tags = []) {
+      const p = load();
+      p.recentViews = [{ kind, id, category, tags, at: Date.now() }, ...(p.recentViews || []).filter((v) => !(v.kind === kind && v.id === id))].slice(0, 30);
+      save(p);
+    },
+    addSearch(q) {
+      const t = String(q || '').trim();
+      if (!t) return;
+      const p = load();
+      p.searches = [t, ...(p.searches || []).filter((x) => x !== t)].slice(0, 15);
+      save(p);
+    },
+    queryParams() {
+      const p = load();
+      const interests = [...new Set([...(state.user?.interests || []), ...(p.interests || [])])];
+      const recentCats = [...new Set((p.recentViews || []).map((v) => v.category).filter(Boolean))].slice(0, 6);
+      const out = { personalized: 'true' };
+      if (interests.length) out.interests = interests.join(',');
+      if (recentCats.length) out.recentCategories = recentCats.join(',');
+      return out;
+    },
+  };
+})();
+
+function formatViews(n) {
+  const v = Number(n) || 0;
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1).replace(/\.0$/, '')}M views`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1).replace(/\.0$/, '')}K views`;
+  return v ? `${v} view${v === 1 ? '' : 's'}` : 'New';
+}
+
+function trackInteraction(kind, { id = '', category = '', tags = [], q = '' } = {}) {
+  if (kind === 'search') prefsStore.addSearch(q);
+  else prefsStore.addView(kind, id, category, tags);
+  if (!state.token) return;
+  if (kind === 'video' && id) {
+    api(`/videos/${encodeURIComponent(id)}/view`, { method: 'POST', body: {} }).catch(() => {});
+  } else {
+    api('/interactions', { method: 'POST', body: { kind, itemId: id, category, tags, q } }).catch(() => {});
+  }
+}
+
+function isShortVideo(v) {
+  return v?.type === 'short' || /\/shorts\//i.test(String(v?.youtubeUrl || ''));
+}
+
+function isUploadedVideo(v) {
+  return v?.mediaKind === 'upload' || Boolean(v?.videoUrl);
+}
+
+function formatCountShort(n) {
+  const v = Number(n) || 0;
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(v);
+}
+
+function videoAuthorOf(v) {
+  if (v?.author?.name) return v.author;
+  return {
+    id: null,
+    name: v?.channelTitle || 'root Creator',
+    role: 'farmer',
+    district: v?.district || 'Kerala',
+    subDistrict: v?.subDistrict || '',
+  };
+}
+
+function nativePlayerMediaHtml(v) {
+  const id = v.videoId || v.youtubeId || parseYouTubeId(v.youtubeUrl || '');
+  if (isUploadedVideo(v)) {
+    return `<video class="nv-video" src="${esc(v.videoUrl)}" autoplay muted loop playsinline preload="metadata"></video>`;
+  }
+  const fallbackThumb = `https://img.youtube.com/vi/${id}/hqdefault.jpg`;
+  const thumb = v.thumbnail || fallbackThumb;
+  return `<img class="yt-inline-thumb" src="${esc(thumb)}" alt="${esc(v.title)}" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='${fallbackThumb}'">`;
+}
+
+function feedVideoCard(v) {
+  const id = v.videoId || v.youtubeId || parseYouTubeId(v.youtubeUrl || '');
+  if (!id) return '';
+  const isShort = isShortVideo(v);
+  const author = videoAuthorOf(v);
+  const cat = v.category || v.topic || 'Agriculture';
+  const fKey = v.followTargetId || author.id || `ch:${cat.toLowerCase()}`;
+  const isSelf = Boolean(state.user && author.id && state.user.id === author.id);
+  const loc = [author.subDistrict, author.district].filter(Boolean).join(', ') || 'Kerala';
+  return `<article class="card post nv-card ${isShort ? 'is-short' : 'is-video'}" data-autoplay-card data-yt-id="${esc(id)}" data-media-kind="${isUploadedVideo(v) ? 'upload' : 'youtube'}" data-vid-url="${esc(v.videoUrl || '')}" data-vid-id="${esc(id)}" data-vid-cat="${esc(cat)}" data-vid-tags="${esc((v.tags || []).join(','))}">
+    <header class="post-head">
+      ${avatar(author)}
+      <div class="ph-main">
+        <div class="ph-name">
+          ${author.id ? nameLine(author) : `<span class="who"${ml(author.name)}>${esc(author.name)}</span>`}
+          ${roleBadge(author)}
+        </div>
+        <div class="muted small">${esc(loc)} · ${esc(formatViews(v.views))}</div>
+      </div>
+      ${!isSelf ? `<button type="button" class="follow-pill ${v.following ? 'is-following' : ''}" data-follow="${esc(fKey)}">${v.following ? 'Following' : 'Follow'}</button>` : ''}
+      ${v.canDelete ? `<button type="button" class="icon-btn" data-del-vid="${esc(id)}" aria-label="Delete video">${icon('trash')}</button>` : ''}
+    </header>
+    <div class="nv-stage ${isShort ? 'is-short' : 'is-video'}">
+      <div class="nv-slot ${isShort ? 'is-short' : 'is-video'}">
+        <div class="nv-media" data-yt-media>${nativePlayerMediaHtml(v)}</div>
+        <button type="button" class="nv-shield" data-nv-toggle aria-label="Play or pause video">
+          <span class="nv-pulse" aria-hidden="true">${icon('play')}</span>
+        </button>
+        <button type="button" class="yt-mute-btn" data-yt-mute="${esc(id)}" aria-pressed="false" aria-label="Unmute video" title="Mute / Unmute">
+          ${icon('volumeOff')}
+        </button>
+        <div class="nv-progress" aria-hidden="true"><span></span></div>
+      </div>
+    </div>
+    <div class="post-actions">
+      <button type="button" class="icon-btn like ${v.liked ? 'on' : ''}" data-vlike="${esc(id)}" aria-pressed="${Boolean(v.liked)}" aria-label="Like">${icon('heart')}</button>
+      <button type="button" class="icon-btn" data-vcomments="${esc(id)}" aria-label="Comments">${icon('comment')}</button>
+      <button type="button" class="icon-btn" data-vshare="${esc(id)}" aria-label="Share">${icon('share')}</button>
+      <span class="likes small" data-vlikes="${esc(id)}">${v.likes ? `<b>${v.likes}</b> like${v.likes === 1 ? '' : 's'}` : ''}</span>
+      <button type="button" class="icon-btn save ${v.saved ? 'on' : ''}" data-vsave="${esc(id)}" aria-pressed="${Boolean(v.saved)}" aria-label="Save">${icon('bookmark')}</button>
+    </div>
+    <p class="caption"${ml(v.title)}>
+      ${author.id ? `<a class="who" href="#/farmer/${esc(author.id)}">${esc(author.name)}</a>` : `<span class="who">${esc(author.name)}</span>`}
+      ${esc(v.title)}
+    </p>
+    <div class="row tags" style="padding:0 1rem .65rem;gap:.35rem">
+      <span class="tag grey">#${esc(cat.replace(/\s+/g, ''))}</span>
+      ${isShort ? `<a class="tag" href="#/reels/${esc(id)}">Watch in Reels</a>` : ''}
+      ${v.commentCount ? `<button type="button" class="link muted small" data-vcomments="${esc(id)}" style="margin-left:auto">${v.commentCount} comment${v.commentCount === 1 ? '' : 's'}</button>` : ''}
+    </div>
+  </article>`;
+}
+
+function reelSlideHtml(v) {
+  const id = v.videoId || v.youtubeId || parseYouTubeId(v.youtubeUrl || '');
+  if (!id) return '';
+  const author = videoAuthorOf(v);
+  const cat = v.category || v.topic || 'Agriculture';
+  const fKey = v.followTargetId || author.id || `ch:${cat.toLowerCase()}`;
+  const isSelf = Boolean(state.user && author.id && state.user.id === author.id);
+  const loc = [author.subDistrict, author.district].filter(Boolean).join(', ');
+  return `<section class="reel-slide" data-autoplay-card data-yt-id="${esc(id)}" data-media-kind="${isUploadedVideo(v) ? 'upload' : 'youtube'}" data-vid-url="${esc(v.videoUrl || '')}" data-vid-id="${esc(id)}" data-vid-cat="${esc(cat)}" data-vid-tags="${esc((v.tags || []).join(','))}">
+    <div class="reel-frame">
+      <div class="nv-media" data-yt-media>${nativePlayerMediaHtml(v)}</div>
+      <div class="reel-vignette-top" aria-hidden="true"></div>
+      <div class="reel-vignette-bottom" aria-hidden="true"></div>
+      <button type="button" class="nv-shield" data-nv-toggle aria-label="Play or pause reel">
+        <span class="nv-pulse" aria-hidden="true">${icon('play')}</span>
+      </button>
+      <div class="reel-actions" aria-label="Reel actions">
+        <button type="button" class="reel-act like ${v.liked ? 'on' : ''}" data-vlike="${esc(id)}" aria-pressed="${Boolean(v.liked)}" aria-label="Like">
+          <span>${icon('heart')}</span><small data-vlike-cnt="${esc(id)}">${formatCountShort(v.likes)}</small>
+        </button>
+        <button type="button" class="reel-act" data-vcomments="${esc(id)}" aria-label="Comments">
+          <span>${icon('comment')}</span><small data-vcmt-cnt="${esc(id)}">${formatCountShort(v.commentCount)}</small>
+        </button>
+        <button type="button" class="reel-act" data-vshare="${esc(id)}" aria-label="Share">
+          <span>${icon('share')}</span><small>Share</small>
+        </button>
+        <button type="button" class="reel-act save ${v.saved ? 'on' : ''}" data-vsave="${esc(id)}" aria-pressed="${Boolean(v.saved)}" aria-label="Save">
+          <span>${icon('bookmark')}</span><small>${v.saved ? 'Saved' : 'Save'}</small>
+        </button>
+        <button type="button" class="reel-act yt-mute-btn-reel" data-yt-mute="${esc(id)}" aria-pressed="false" aria-label="Unmute reel">
+          <span class="mute-ico">${icon('volumeOff')}</span><small>Sound</small>
+        </button>
+      </div>
+      <div class="reel-overlay-bottom">
+        <div class="reel-creator">
+          ${avatar(author, 'sm')}
+          <div class="reel-creator-meta">
+            ${author.id ? `<a href="#/farmer/${esc(author.id)}" class="who"${ml(author.name)}>${esc(author.name)}</a>` : `<b${ml(author.name)}>${esc(author.name)}</b>`}
+            ${loc ? `<span>${esc(loc)}</span>` : ''}
+          </div>
+          ${!isSelf ? `<button type="button" class="follow-pill light ${v.following ? 'is-following' : ''}" data-follow="${esc(fKey)}">${v.following ? 'Following' : 'Follow'}</button>` : ''}
+        </div>
+        <p class="reel-caption"${ml(v.title)}>${esc(v.title)}</p>
+        <div class="reel-tags">
+          <span class="reel-tag">#${esc(cat.replace(/\s+/g, ''))}</span>
+          ${(v.tags || []).slice(0, 2).filter((t) => t.toLowerCase() !== cat.toLowerCase()).map((t) => `<span class="reel-tag">#${esc(t.replace(/\s+/g, ''))}</span>`).join('')}
+        </div>
+      </div>
+      <div class="nv-progress" aria-hidden="true"><span></span></div>
+    </div>
+  </section>`;
+}
+
+async function videoCommentsSheet(videoId, onCount) {
+  const data = await api(`/videos/${encodeURIComponent(videoId)}/comments`);
+  const row = (c) => `<li class="c-row" id="vc-${esc(c.id)}">${avatar(c.author, 'sm')}<div class="c-body"><p${ml(c.text)}>${c.author?.id ? `<a class="who" href="#/farmer/${esc(c.author.id)}" data-close${ml(c.author.name)}>${esc(c.author.name)}</a>` : `<b class="who">${esc(c.author?.name || 'Member')}</b>`} ${roleBadge(c.author || {})} ${esc(c.text)}</p>
+    <span class="muted small">${ago(c.createdAt)}</span>${c.canDelete ? ` <button class="link muted small" data-del-vc="${esc(c.id)}">Delete</button>` : ''}</div></li>`;
+  openModal(`<h2>Comments</h2>
+    <ul class="c-list" id="vclist">${data.comments.length ? data.comments.map(row).join('') : '<li class="muted small c-empty">No comments yet. Share a tip or question!</li>'}</ul>
+    ${state.user ? `<form class="composer" id="vcf"><textarea name="text" rows="1" maxlength="500" placeholder="Add a comment…" aria-label="Comment" required></textarea>
+      <button class="btn small" type="submit" aria-label="Post comment">${icon('send')}</button></form>` : '<a class="btn block secondary" href="#/login" data-close>Sign in to comment</a>'}`, { close: false });
+  let count = data.commentCount;
+  const list = $('#vclist');
+  const sync = () => onCount?.(count);
+  list.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-del-vc]'); if (!b || !confirm('Delete this comment?')) return;
+    try {
+      const r = await api(`/videos/${encodeURIComponent(videoId)}/comments/${encodeURIComponent(b.dataset.delVc)}`, { method: 'DELETE' });
+      $(`#vc-${b.dataset.delVc}`)?.remove();
+      count = r.commentCount ?? Math.max(0, count - 1);
+      sync();
+    } catch (err) { toast(err.message, true); }
+  });
+  const f = $('#vcf');
+  if (!f) return;
+  autogrow(f.text);
+  onSubmit(f, async (d) => {
+    const c = await api(`/videos/${encodeURIComponent(videoId)}/comments`, { method: 'POST', body: d });
+    list.querySelector('.c-empty')?.remove();
+    list.insertAdjacentHTML('beforeend', row(c));
+    f.reset(); f.text.style.height = '';
+    list.lastElementChild.scrollIntoView({ block: 'nearest' });
+    count++; sync();
+  });
+}
+
+function bindNativePlayers(container, { threshold = 0.6, root = null, videosMap = new Map() } = {}) {
+  let activeCard = null;
+  let globalMuted = true;
+  const viewedIds = new Set();
+  const ratios = new Map();
+
+  const postCmd = (iframe, func) => {
+    try {
+      iframe?.contentWindow?.postMessage(JSON.stringify({ event: 'command', func, args: [] }), '*');
+    } catch { /* ignore cross-origin postMessage errors */ }
+  };
+
+  const syncMuteBtn = (card, muted) => {
+    const btn = card?.querySelector('[data-yt-mute]');
+    if (!btn) return;
+    btn.setAttribute('aria-pressed', String(!muted));
+    btn.setAttribute('aria-label', muted ? 'Unmute video' : 'Mute video');
+    const target = btn.querySelector('.mute-ico') || btn;
+    target.innerHTML = icon(muted ? 'volumeOff' : 'volumeOn');
+    btn.classList.toggle('is-unmuted', !muted);
+  };
+
+  const showPulse = (card, icoName) => {
+    const p = card?.querySelector('.nv-pulse');
+    if (!p) return;
+    p.innerHTML = icon(icoName);
+    p.classList.remove('go');
+    void p.offsetWidth;
+    p.classList.add('go');
+  };
+
+  const restoreCard = (card) => {
+    const media = card?.querySelector('[data-yt-media]');
+    if (!media) return;
+    const kind = card.dataset.mediaKind;
+    if (kind === 'upload') {
+      const vid = media.querySelector('video');
+      if (vid) { vid.pause(); vid.muted = true; }
+    } else if (media.dataset.thumbHtml) {
+      const oldFrame = media.querySelector('iframe');
+      if (oldFrame) postCmd(oldFrame, 'pauseVideo');
+      media.innerHTML = media.dataset.thumbHtml;
+    }
+    card.classList.remove('is-playing', 'is-paused');
+    syncMuteBtn(card, true);
+  };
+
+  const activateCard = (card) => {
+    if (activeCard === card) return;
+    if (activeCard) restoreCard(activeCard);
+    activeCard = card;
+    if (!card) return;
+    const id = card.dataset.ytId;
+    const media = card.querySelector('[data-yt-media]');
+    if (!id || !media) return;
+
+    if (card.dataset.mediaKind === 'upload') {
+      const vid = media.querySelector('video');
+      if (vid) {
+        vid.muted = globalMuted;
+        const p = vid.play();
+        if (p && typeof p.catch === 'function') p.catch(() => { vid.muted = true; vid.play().catch(() => {}); });
+      }
+    } else {
+      if (!media.dataset.thumbHtml) media.dataset.thumbHtml = media.innerHTML;
+      const originParam = /^https?:/.test(location.origin) ? `&origin=${encodeURIComponent(location.origin)}` : '';
+      const src = `https://www.youtube.com/embed/${encodeURIComponent(id)}?autoplay=1&mute=1&playsinline=1&controls=0&rel=0&modestbranding=1&iv_load_policy=3&disablekb=1&loop=1&playlist=${encodeURIComponent(id)}&enablejsapi=1${originParam}`;
+      media.innerHTML = `<iframe src="${src}" title="root video player" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" loading="lazy"></iframe>`;
+      const iframe = media.querySelector('iframe');
+      iframe?.addEventListener('load', () => {
+        if (activeCard === card && !globalMuted) {
+          postCmd(iframe, 'unMute');
+          syncMuteBtn(card, false);
+        }
+      });
+    }
+    card.classList.add('is-playing');
+    card.classList.remove('is-paused');
+    syncMuteBtn(card, globalMuted);
+    if (!viewedIds.has(id)) {
+      viewedIds.add(id);
+      trackInteraction('video', {
+        id: card.dataset.vidId || id,
+        category: card.dataset.vidCat || '',
+        tags: (card.dataset.vidTags || '').split(',').filter(Boolean),
+      });
+    }
+  };
+
+  const togglePlayPause = (card) => {
+    if (activeCard !== card) { activateCard(card); return showPulse(card, 'play'); }
+    const paused = card.classList.toggle('is-paused');
+    if (card.dataset.mediaKind === 'upload') {
+      const vid = card.querySelector('video');
+      if (vid) { if (paused) vid.pause(); else vid.play().catch(() => {}); }
+    } else {
+      postCmd(card.querySelector('iframe'), paused ? 'pauseVideo' : 'playVideo');
+    }
+    showPulse(card, paused ? 'pause' : 'play');
+  };
+
+  const pickBest = () => {
+    let best = null;
+    let bestRatio = threshold;
+    for (const [card, ratio] of ratios.entries()) {
+      if (!card.isConnected) { ratios.delete(card); continue; }
+      if (ratio >= bestRatio) { bestRatio = ratio; best = card; }
+    }
+    if (best) activateCard(best);
+    else if (activeCard && (ratios.get(activeCard) || 0) < 0.25) activateCard(null);
+  };
+
+  const io = 'IntersectionObserver' in window
+    ? new IntersectionObserver((entries) => {
+      for (const entry of entries) ratios.set(entry.target, entry.intersectionRatio);
+      pickBest();
+    }, { root, threshold: [0, 0.25, 0.5, threshold, 0.85, 1] })
+    : null;
+
+  container.addEventListener('click', async (e) => {
+    try {
+      const shield = e.target.closest('[data-nv-toggle]');
+      if (shield) {
+        const card = shield.closest('[data-autoplay-card]');
+        if (card) togglePlayPause(card);
+        return;
+      }
+      const muteBtn = e.target.closest('[data-yt-mute]');
+      if (muteBtn) {
+        const card = muteBtn.closest('[data-autoplay-card]');
+        if (!card) return;
+        globalMuted = !globalMuted;
+        if (activeCard !== card) activateCard(card);
+        if (card.dataset.mediaKind === 'upload') {
+          const vid = card.querySelector('video');
+          if (vid) vid.muted = globalMuted;
+        } else {
+          postCmd(card.querySelector('iframe'), globalMuted ? 'mute' : 'unMute');
+        }
+        syncMuteBtn(card, globalMuted);
+        return;
+      }
+      const likeBtn = e.target.closest('[data-vlike]');
+      if (likeBtn) {
+        if (!state.user) return toast('Sign in to like videos');
+        const vid = likeBtn.dataset.vlike;
+        const r = await api(`/videos/${encodeURIComponent(vid)}/like`, { method: 'POST', body: {} });
+        const item = videosMap.get(vid);
+        if (item) { item.liked = r.liked; item.likes = r.likes; }
+        container.querySelectorAll(`[data-vlike="${vid}"]`).forEach((b) => {
+          b.classList.toggle('on', r.liked); b.setAttribute('aria-pressed', String(r.liked));
+        });
+        container.querySelectorAll(`[data-vlikes="${vid}"]`).forEach((s) => {
+          s.innerHTML = r.likes ? `<b>${r.likes}</b> like${r.likes === 1 ? '' : 's'}` : '';
+        });
+        container.querySelectorAll(`[data-vlike-cnt="${vid}"]`).forEach((s) => { s.textContent = formatCountShort(r.likes); });
+        return;
+      }
+      const saveBtn = e.target.closest('[data-vsave]');
+      if (saveBtn) {
+        if (!state.user) return toast('Sign in to save videos');
+        const vid = saveBtn.dataset.vsave;
+        const r = await api(`/videos/${encodeURIComponent(vid)}/save`, { method: 'POST', body: {} });
+        const item = videosMap.get(vid);
+        if (item) item.saved = r.saved;
+        container.querySelectorAll(`[data-vsave="${vid}"]`).forEach((b) => {
+          b.classList.toggle('on', r.saved); b.setAttribute('aria-pressed', String(r.saved));
+          const sm = b.querySelector('small'); if (sm) sm.textContent = r.saved ? 'Saved' : 'Save';
+        });
+        toast(r.saved ? 'Saved to your profile' : 'Removed from saved');
+        return;
+      }
+      const cmtBtn = e.target.closest('[data-vcomments]');
+      if (cmtBtn) {
+        const vid = cmtBtn.dataset.vcomments;
+        await videoCommentsSheet(vid, (n) => {
+          const item = videosMap.get(vid); if (item) item.commentCount = n;
+          container.querySelectorAll(`[data-vcmt-cnt="${vid}"]`).forEach((s) => { s.textContent = formatCountShort(n); });
+          container.querySelectorAll(`button[data-vcomments="${vid}"].link`).forEach((b) => { b.textContent = n ? `${n} comment${n === 1 ? '' : 's'}` : ''; });
+        });
+        return;
+      }
+      const shareBtn = e.target.closest('[data-vshare]');
+      if (shareBtn) {
+        const vid = shareBtn.dataset.vshare;
+        const url = `${location.origin}/#/reels/${encodeURIComponent(vid)}`;
+        if (navigator.share) { try { await navigator.share({ title: 'root Reel', url }); return; } catch { /* fallback */ } }
+        try { await navigator.clipboard.writeText(url); toast('Reel link copied'); } catch { toast(url); }
+        return;
+      }
+      const followBtn = e.target.closest('[data-follow]');
+      if (followBtn) {
+        if (!state.user) return toast('Sign in to follow creators');
+        const target = followBtn.dataset.follow;
+        const r = await api(`/follow/${encodeURIComponent(target)}`, { method: 'POST', body: {} });
+        container.querySelectorAll(`[data-follow="${CSS.escape(target)}"]`).forEach((b) => {
+          b.classList.toggle('is-following', r.following);
+          b.textContent = r.following ? 'Following' : 'Follow';
+        });
+        toast(r.following ? 'Following creator' : 'Unfollowed');
+        return;
+      }
+      const delBtn = e.target.closest('[data-del-vid]');
+      if (delBtn && confirm('Delete this video?')) {
+        const vid = delBtn.dataset.delVid;
+        await api(`/videos/${encodeURIComponent(vid)}`, { method: 'DELETE' });
+        delBtn.closest('[data-autoplay-card]')?.remove();
+        toast('Video deleted');
+      }
+    } catch (err) { toast(err.message, true); }
+  });
+
+  const observeAll = () => {
+    if (!io) return;
+    container.querySelectorAll('[data-autoplay-card]:not([data-observed])').forEach((card) => {
+      card.dataset.observed = '1';
+      io.observe(card);
+    });
+  };
+
+  state.cleanups.push(() => {
+    io?.disconnect();
+    if (activeCard) restoreCard(activeCard);
+    activeCard = null;
+  });
+
+  return { observeAll, activateCard };
+}
+
+function videoLibraryCard(v) {
+  const ytId = v.videoId || v.youtubeId || parseYouTubeId(v.youtubeUrl || '');
+  const url = v.youtubeUrl || (ytId ? `https://www.youtube.com/watch?v=${ytId}` : '');
+  const cat = v.category || v.topic || 'Agriculture';
+  const chan = v.channelTitle || v.channel || '';
+  const reason = v.reason || '';
+  return `<article class="card fv-card" data-vid-id="${esc(ytId)}" data-vid-cat="${esc(cat)}" data-vid-tags="${esc((v.tags || []).join(','))}">
+    ${youtubeCard(url, v.title)}
+    <div class="fv-body">
+      ${reason ? `<div class="fv-reason">${icon('award')}<span>${esc(reason)}</span></div>` : ''}
+      <div class="row spread" style="gap:.35rem;flex-wrap:nowrap">
+        <div class="row" style="gap:.3rem;min-width:0">
+          <span class="tag">${esc(cat)}</span>
+          ${v.language === 'ml' ? '<span class="tag blue">ML</span>' : ''}
+          ${v.source === 'user' ? '<span class="tag amber">Shared</span>' : ''}
+        </div>
+        <span class="muted small" style="white-space:nowrap">${formatViews(v.views)}</span>
+      </div>
+      <h3>${esc(v.title)}</h3>
+      ${chan ? `<div class="muted small">${esc(chan)}</div>` : ''}
+    </div>
+  </article>`;
+}
+
+function addVideoLibrarySheet(onDone) {
+  if (!state.user) {
+    toast('Sign in to share a YouTube video');
+    location.hash = '#/login';
+    return;
+  }
+  const fields = state.meta.interestFields?.length ? state.meta.interestFields : INTEREST_FIELDS;
+  openModal(`<h2>Add YouTube Video</h2>
+    <p class="muted small">Paste any YouTube link (watch, youtu.be, or shorts). Title, channel &amp; thumbnail load automatically via YouTube oEmbed.</p>
+    <form class="form" id="vlf">
+      <div>
+        <label for="vl-url">YouTube Video URL</label>
+        <input id="vl-url" name="youtubeUrl" type="url" required placeholder="https://www.youtube.com/watch?v=...">
+      </div>
+      <div id="vl-status" class="muted small" hidden></div>
+      <div id="vl-prev" class="yt-preview-host"></div>
+      <div>
+        <label for="vl-title">Title <span class="muted">(auto-filled)</span></label>
+        <input id="vl-title" name="title" maxlength="180" placeholder="Will auto-fill from YouTube">
+      </div>
+      <div class="two">
+        <div>
+          <label for="vl-chan">Channel <span class="muted">(auto-filled)</span></label>
+          <input id="vl-chan" name="channelTitle" maxlength="80" placeholder="Will auto-fill">
+        </div>
+        <div>
+          <label for="vl-cat">Field / Category</label>
+          <select id="vl-cat" name="category">${fields.map((c) => `<option>${esc(c)}</option>`).join('')}</select>
+        </div>
+      </div>
+      <div>
+        <label for="vl-tags">Extra tags <span class="muted">(optional, comma separated)</span></label>
+        <input id="vl-tags" name="tags" placeholder="e.g. kerala, malayalam, irrigation">
+      </div>
+      <button class="btn block" type="submit">${icon('plus')}Save to Video Library</button>
+    </form>`);
+  const f = $('#vlf');
+  const prev = $('#vl-prev');
+  const status = $('#vl-status');
+  bindYouTubePlayers(prev);
+  let lastId = '';
+  let lookupTimer;
+  f.youtubeUrl.addEventListener('input', () => {
+    clearTimeout(lookupTimer);
+    const val = f.youtubeUrl.value.trim();
+    const ytId = parseYouTubeId(val);
+    if (!val) { prev.innerHTML = ''; status.hidden = true; lastId = ''; return; }
+    if (!ytId) { prev.innerHTML = ''; status.hidden = false; status.textContent = 'Enter a valid YouTube link (watch, youtu.be, or shorts).'; return; }
+    prev.innerHTML = youtubeCard(val, 'Preview');
+    if (ytId === lastId) return;
+    lastId = ytId;
+    status.hidden = false;
+    status.textContent = 'Fetching title & channel from YouTube…';
+    lookupTimer = setTimeout(async () => {
+      try {
+        const meta = await api('/videos/oembed?url=' + encodeURIComponent(val));
+        if (meta.title && !f.title.value) f.title.value = meta.title;
+        if (meta.channelTitle && !f.channelTitle.value) f.channelTitle.value = meta.channelTitle;
+        status.textContent = meta.title ? `Found: ${meta.title}` : 'Preview ready — enter a title below.';
+      } catch {
+        status.textContent = 'Could not fetch metadata automatically — you can type the title below.';
+      }
+    }, 350);
+  });
+  onSubmit(f, async (d) => {
+    if (!parseYouTubeId(d.youtubeUrl)) throw new Error('Enter a valid YouTube URL');
+    const res = await api('/videos', { method: 'POST', body: d });
+    closeModal();
+    toast(res.duplicate ? 'Video already in library — tags updated!' : 'Added to shared Video Library!');
+    onDone?.(res.video);
+  });
+}
+
+function bindYouTubePlayers(container) {
+  container.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-yt-play]');
+    if (!btn) return;
+    const id = btn.dataset.ytPlay;
+    const slot = btn.closest('.yt-slot');
+    if (!slot || !id) return;
+    const card = btn.closest('[data-vid-id]');
+    if (card) {
+      trackInteraction('video', {
+        id: card.dataset.vidId || id,
+        category: card.dataset.vidCat || '',
+        tags: (card.dataset.vidTags || '').split(',').filter(Boolean),
+      });
+    }
+    slot.innerHTML = `<div class="yt-embed"><iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&rel=0" title="YouTube video player" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen loading="lazy"></iframe></div>`;
+  });
+}
 
 const avatar = (u, size = '') => `<span class="av ${size}" aria-hidden="true"${ml(u.name)}>${esc(initial(u.name))}</span>`;
 function veteranBadge(u, full = false) {
@@ -24,7 +696,8 @@ function roleBadge(u) {
 }
 const nameLine = (u) => `<a class="who" href="#/farmer/${esc(u.id)}" data-close${ml(u.name)}>${esc(u.name)}</a>${u.veteran ? veteranBadge(u) : ''}`;
 const isFarmer = () => state.user?.role === 'farmer';
-const canPostFeed = () => ['farmer', 'officer', 'mentor', 'vendor'].includes(state.user?.role);
+const canPostFeed = () => Boolean(state.user);
+const canUploadPhotos = () => ['farmer', 'officer', 'mentor', 'vendor'].includes(state.user?.role);
 const locText = (u) => [u.place, u.subDistrict, u.district].filter(Boolean).map(esc).join(', ');
 const experience = (u) => [u.yearsFarming != null ? `${u.yearsFarming} yr${u.yearsFarming === 1 ? '' : 's'} exp.` : '', u.subDistrict || u.district].filter(Boolean).map(esc).join(' · ');
 const cropChips = (list) => (list || []).map((c) => `<span class="tag grey"${ml(c)}>${esc(c)}</span>`).join('');
@@ -62,19 +735,13 @@ async function uploadMedia(blob, contentType = 'image/jpeg') {
   return data.url;
 }
 
-function photoPicker(root, { max, allowVideo = false }) {
+function photoPicker(root, { max }) {
   const items = [];
-  let videoFile = null;
   const input = root.querySelector('input[type=file].img-in');
-  const vinput = root.querySelector('input[type=file].vid-in');
   const grid = root.querySelector('.previews');
-  const vwrap = root.querySelector('.vid-preview');
   const render = () => {
     grid.innerHTML = items.map((it, i) => `<div class="pv"><img src="${it.url}" alt=""><button type="button" class="pv-x" data-i="${i}" aria-label="Remove photo">${icon('x')}</button></div>`).join('');
     root.querySelector('.pick').hidden = items.length >= max;
-    if (vwrap) {
-      vwrap.innerHTML = videoFile ? `<div class="row spread card" style="padding:.5rem .75rem"><span class="small">${icon('video')} ${esc(videoFile.name)}</span><button type="button" class="link small" id="rm-vid">Remove</button></div>` : '';
-    }
     root.dispatchEvent(new Event('photos-changed'));
   };
   input.addEventListener('change', async () => {
@@ -85,18 +752,6 @@ function photoPicker(root, { max, allowVideo = false }) {
     }
     render();
   });
-  if (allowVideo && vinput) {
-    vinput.addEventListener('change', () => {
-      const f = vinput.files[0];
-      vinput.value = '';
-      if (!f) return;
-      if (f.size > 8 * 1024 * 1024) return toast('Video must be under 8 MB', true);
-      if (!['video/mp4', 'video/webm'].includes(f.type)) return toast('Only MP4 or WebM videos are supported', true);
-      videoFile = f;
-      render();
-    });
-    vwrap.addEventListener('click', (e) => { if (e.target.closest('#rm-vid')) { videoFile = null; render(); } });
-  }
   grid.addEventListener('click', (e) => {
     const b = e.target.closest('[data-i]'); if (!b) return;
     URL.revokeObjectURL(items[b.dataset.i].url);
@@ -104,19 +759,358 @@ function photoPicker(root, { max, allowVideo = false }) {
     render();
   });
   return {
-    count: () => items.length + (videoFile ? 1 : 0),
+    count: () => items.length,
     upload: async () => ({
       photos: await Promise.all(items.map((it) => uploadMedia(it.blob, 'image/jpeg'))),
-      video: videoFile ? await uploadMedia(videoFile, videoFile.type || 'video/mp4') : null,
     }),
   };
 }
 
-const pickerHtml = (max, label = 'Add photos', allowVideo = false) => `<div class="picker"><div class="previews"></div><div class="vid-preview"></div>
-  <div class="row"><label class="btn secondary small pick">${icon('image')}${label}<input type="file" class="img-in" accept="image/*" ${max > 1 ? 'multiple' : ''} hidden></label>
-  ${allowVideo ? `<label class="btn secondary small">${icon('video')}Add video<input type="file" class="vid-in" accept="video/mp4,video/webm" hidden></label>` : ''}</div></div>`;
+const pickerHtml = (max, label = 'Add photos') => `<div class="picker"><div class="previews"></div>
+  <div class="row"><label class="btn secondary small pick">${icon('image')}${label}<input type="file" class="img-in" accept="image/*" ${max > 1 ? 'multiple' : ''} hidden></label></div></div>`;
+
+// ---------------- Krishi Bhavan & farmer merit stories ----------------
+const FARMER_MERIT_STORIES = [
+  {
+    id: 'merit-pm-kisan',
+    kind: 'catalog',
+    type: 'scheme',
+    icon: 'scheme',
+    shortLabel: 'PM-KISAN',
+    org: 'Govt. of India · MoA&FW',
+    kicker: 'Direct Income Support',
+    highlight: '₹6,000 / year in 3 instalments',
+    title: 'PM-KISAN Samman Nidhi',
+    body: 'Direct bank-transfer income support for landholding farmer families. Keep e-KYC and Aadhaar-bank seeding active to avoid missed instalments.',
+    eligibility: 'Small & marginal landholding farmer families with verified land records and e-KYC.',
+    deadline: 'e-KYC Open',
+    district: 'ALL',
+    link: 'https://pmkisan.gov.in',
+    linkLabel: 'Open PM-KISAN Portal',
+  },
+  {
+    id: 'merit-state-subsidy',
+    kind: 'catalog',
+    type: 'subsidy',
+    icon: 'sliders',
+    shortLabel: 'State Subsidies',
+    org: 'Kerala Dept. of Agriculture',
+    kicker: 'Subsidy Support',
+    highlight: 'Up to 50–75% subsidy on micro-irrigation & tools',
+    title: 'State Agriculture & Farm Subsidies',
+    body: 'Claim financial assistance for drip irrigation, rain shelters, farm machinery, pump sets, and protected vegetable cultivation through your local Krishi Bhavan.',
+    eligibility: 'Registered Kerala farmers with land tax receipt & Krishi Bhavan farmer ID.',
+    deadline: 'Rolling · 2026–27',
+    district: 'ALL',
+    link: 'https://keralaagriculture.gov.in',
+    linkLabel: 'Explore State Schemes',
+  },
+  {
+    id: 'merit-crop-insurance',
+    kind: 'catalog',
+    type: 'insurance',
+    icon: 'shield',
+    shortLabel: 'Crop Insurance',
+    org: 'PMFBY · Agriculture Insurance',
+    kicker: 'Risk Protection',
+    highlight: '1.5%–2% farmer premium for food & oilseed crops',
+    title: 'Pradhan Mantri Fasal Bima Yojana',
+    body: 'Comprehensive crop insurance against unseasonal rain, floods, drought, and pest damage from sowing to post-harvest losses.',
+    eligibility: 'Loanee and non-loanee farmers growing notified crops in their Panchayat.',
+    deadline: 'Seasonal Cut-off',
+    district: 'ALL',
+    link: 'https://pmfby.gov.in',
+    linkLabel: 'Check Insurance Portal',
+  },
+  {
+    id: 'merit-best-farmer',
+    kind: 'catalog',
+    type: 'award',
+    icon: 'award',
+    shortLabel: 'Farmer Awards',
+    org: 'Karshaka Award · Govt. of Kerala',
+    kicker: 'State Merit Recognition',
+    highlight: 'Cash prizes, state medals & citations',
+    title: 'Best Farmer & Karshaka Awards',
+    body: 'Annual recognition honouring outstanding paddy, vegetable, spice, dairy, organic, and young agri-innovators across Kerala districts.',
+    eligibility: 'Open to individual farmers, SHGs, and collectives nominated via Krishi Bhavan.',
+    deadline: 'Annual Nominations',
+    district: 'ALL',
+    link: 'https://keralaagriculture.gov.in',
+    linkLabel: 'View Award Criteria',
+  },
+  {
+    id: 'merit-nabard-kvk',
+    kind: 'catalog',
+    type: 'grant',
+    icon: 'office',
+    shortLabel: 'NABARD / KVK',
+    org: 'NABARD & Krishi Vigyan Kendra',
+    kicker: 'Grants & Training',
+    highlight: 'Infra grants for FPOs, storage & value addition',
+    title: 'NABARD & KVK Grants',
+    body: 'Access capital grants for Farmer Producer Organisations (FPOs), cold storage, drying yards, drone demos, and free KVK hands-on workshops.',
+    eligibility: 'FPOs, cooperatives, agri-entrepreneurs & Krishi Vigyan Kendra trainees.',
+    deadline: 'Open Applications',
+    district: 'ALL',
+    link: 'https://www.nabard.org',
+    linkLabel: 'Visit NABARD Portal',
+  },
+  {
+    id: 'merit-organic',
+    kind: 'catalog',
+    type: 'merit',
+    icon: 'leaf',
+    shortLabel: 'Organic Merits',
+    org: 'PKVY · Organic Kerala Mission',
+    kicker: 'Certification & Premium',
+    highlight: 'Cluster support & free PGS organic certification',
+    title: 'Organic Farming Merits & Certification',
+    body: 'Transition to chemical-free cultivation with bio-input grants, soil health cards, PGS-India organic labelling, and higher direct-market pricing.',
+    eligibility: 'Individual plots or farmer clusters committed to 3-year organic conversion.',
+    deadline: 'Open Enrollment',
+    district: 'ALL',
+    link: 'https://pgsindia-ncof.gov.in',
+    linkLabel: 'Learn About Certification',
+  },
+  {
+    id: 'merit-seed-subsidy',
+    kind: 'catalog',
+    type: 'seed',
+    icon: 'seed',
+    shortLabel: 'Seed Subsidies',
+    org: 'State Seed Authority & KAU',
+    kicker: 'Certified Seed Kits',
+    highlight: 'Subsidised high-yield & heirloom seed distribution',
+    title: 'Seed Subsidies & Native Seed Kits',
+    body: 'Collect certified Uma/Jyothi wetland paddy seeds, disease-resistant vegetable hybrids, and conserved native heirloom kits at subsidised rates.',
+    eligibility: 'Registered farmers through local Krishi Bhavan and Seed Sellers Corner.',
+    deadline: 'Before Season Sowing',
+    district: 'ALL',
+    link: '#/market',
+    linkLabel: 'Open Seed Corner',
+    internal: true,
+  },
+];
+
+function getSeenStoryIds() {
+  try { return new Set(JSON.parse(localStorage.getItem('seenStories') || '[]')); } catch { return new Set(); }
+}
+function saveSeenStoryId(id) {
+  try {
+    const s = getSeenStoryIds();
+    s.add(id);
+    localStorage.setItem('seenStories', JSON.stringify([...s].slice(-100)));
+  } catch { /* ignore storage errors */ }
+}
+
+function buildStoriesList(liveNotices = []) {
+  const seen = getSeenStoryIds();
+  const pinnedNotice = liveNotices.find((n) => n.pinned) || liveNotices[0];
+  const kbFirst = pinnedNotice
+    ? {
+      ...pinnedNotice,
+      kind: 'notice',
+      pinnedFirst: true,
+      shortLabel: 'Krishi Bhavan',
+      org: pinnedNotice.office || 'Krishi Bhavan',
+      kicker: NOTICE_LABEL[pinnedNotice.type]?.[0] || 'Official Notice',
+      highlight: pinnedNotice.title,
+      linkLabel: 'Open Official Link',
+      read: Boolean(pinnedNotice.read || seen.has(pinnedNotice.id)),
+    }
+    : {
+      id: 'kb-official-hub',
+      kind: 'catalog',
+      type: 'scheme',
+      icon: 'office',
+      pinnedFirst: true,
+      shortLabel: 'Krishi Bhavan',
+      org: state.user?.district ? `Krishi Bhavan, ${state.user.district}` : 'Kerala Krishi Bhavan Network',
+      kicker: 'Official Channel',
+      highlight: 'Schemes, weather alerts & local camps',
+      title: 'Krishi Bhavan Official Updates',
+      body: 'Follow this pinned channel for district weather advisories, subsidy windows, free soil testing camps, and official farmer notices.',
+      eligibility: 'All farmers, vendors, and agri-workers in Kerala.',
+      deadline: 'Always Active',
+      district: state.user?.district || 'ALL',
+      link: '#/inbox',
+      linkLabel: 'Open Krishi Bhavan Inbox',
+      internal: true,
+      read: seen.has('kb-official-hub'),
+    };
+
+  const extraNotices = liveNotices
+    .filter((n) => !pinnedNotice || n.id !== pinnedNotice.id)
+    .slice(0, 3)
+    .map((n) => ({
+      ...n,
+      kind: 'notice',
+      shortLabel: storyShortLabel(n),
+      org: n.office || 'Krishi Bhavan',
+      kicker: NOTICE_LABEL[n.type]?.[0] || 'Update',
+      highlight: n.title,
+      linkLabel: 'Open Official Link',
+      read: Boolean(n.read || seen.has(n.id)),
+    }));
+
+  const meritStories = FARMER_MERIT_STORIES.map((s) => ({ ...s, read: seen.has(s.id) }));
+  return [kbFirst, ...extraNotices, ...meritStories];
+}
+
+function storyShortLabel(n) {
+  if (n.shortLabel) return n.shortLabel;
+  const words = String(n.title || 'Update').replace(/^PM-KISAN:\s*/i, 'PM-KISAN ').split(/\s+/);
+  const label = words.slice(0, 2).join(' ');
+  return label.length > 13 ? label.slice(0, 12) + '…' : label;
+}
+
+function storyIconName(n) {
+  if (n.icon) return n.icon;
+  return n.type === 'alert' ? 'alert' : n.type === 'scheme' ? 'scheme' : n.type === 'subsidy' ? 'sliders'
+    : n.type === 'insurance' ? 'shield' : n.type === 'award' ? 'award' : n.type === 'grant' ? 'office'
+    : n.type === 'merit' ? 'leaf' : n.type === 'seed' ? 'seed' : 'office';
+}
+
+function storiesBarHtml(stories, { canAdd = false } = {}) {
+  if (!stories.length && !canAdd) return '';
+  return `<section class="card stories-card" aria-label="Krishi Bhavan and Farmer Stories">
+    <div class="stories-head">
+      <span>Krishi Bhavan &amp; Farmer Merits</span>
+      ${['farmer', 'mentor', 'vendor', 'officer'].includes(state.user?.role) ? '<a href="#/inbox">See all</a>' : ''}
+    </div>
+    <div class="stories-bar">
+      ${canAdd ? `<button type="button" class="story-item add" data-story-add="1">
+        <span class="story-ring"><span class="story-inner">${icon('plus')}</span></span>
+        <span class="story-label">Add story</span>
+      </button>` : ''}
+      ${stories.map((n, i) => `
+        <button type="button" class="story-item ${n.read ? 'seen' : ''} ${n.pinnedFirst ? 'pinned-first' : ''}" data-story-idx="${i}" aria-label="${esc(n.title)}">
+          <span class="story-ring">
+            <span class="story-inner ${esc(n.type)}">${n.posterUrl ? `<img src="${esc(n.posterUrl)}" alt="">` : icon(storyIconName(n))}</span>
+            ${n.read ? '' : '<span class="story-unread-dot" aria-hidden="true"></span>'}
+            ${n.pinnedFirst ? '<span class="story-kb-badge">Official</span>' : ''}
+          </span>
+          <span class="story-label"${ml(n.shortLabel || n.title)}>${esc(storyShortLabel(n))}</span>
+        </button>`).join('')}
+    </div>
+  </section>`;
+}
+
+function openStoryViewer(stories, startIdx = 0, onSeen) {
+  const dlg = $('#story-modal');
+  if (!dlg || !stories.length) return;
+  let idx = Math.max(0, Math.min(startIdx, stories.length - 1));
+  let timer = null;
+
+  const stop = () => { clearTimeout(timer); timer = null; };
+  const close = () => {
+    stop();
+    document.removeEventListener('keydown', onKey);
+    if (dlg.open) dlg.close();
+  };
+  const markSeen = (n) => {
+    if (!n || n.read) return;
+    n.read = true;
+    saveSeenStoryId(n.id);
+    onSeen?.(idx, n.id);
+    if (n.kind === 'notice' && ['farmer', 'mentor', 'vendor'].includes(state.user?.role)) {
+      api(`/notices/${n.id}/read`, { method: 'POST' }).then(() => {
+        if (state.unread > 0) state.unread--;
+        renderChrome();
+      }).catch(() => {});
+    }
+  };
+  const render = () => {
+    stop();
+    const n = stories[idx];
+    markSeen(n);
+    const scope = n.district === 'ALL' ? 'All Districts · Kerala' : `${n.district} District`;
+    const org = n.org || n.office || 'Krishi Bhavan';
+    const sub = n.createdAt ? `${n.kicker || 'Update'} · ${ago(n.createdAt)}` : (n.kicker || 'Government & Agri Merit');
+    const actionBtn = n.link
+      ? (n.internal
+        ? `<a class="btn small" href="${esc(n.link)}" data-sclose="1">${esc(n.linkLabel || 'Open')}${icon('chevron')}</a>`
+        : `<a class="btn small" href="${esc(n.link)}" target="_blank" rel="noopener noreferrer">${esc(n.linkLabel || 'Open Official Link')}${icon('external')}</a>`)
+      : '';
+    dlg.innerHTML = `<div class="story-stage">
+      <button type="button" class="story-nav prev" data-snav="-1" aria-label="Previous story" ${idx === 0 ? 'disabled' : ''}>${icon('back')}</button>
+      <article class="story-frame ${esc(n.type)}">
+        <div class="story-progress">${stories.map((_, i) => `<i class="${i < idx ? 'done' : i === idx ? 'now' : ''}"></i>`).join('')}</div>
+        <div class="story-top">
+          <span class="av sm">${icon(storyIconName(n))}</span>
+          <div class="meta"><b>${esc(org)}</b><span>${esc(sub)}</span></div>
+          <button type="button" class="story-close" data-sclose="1" aria-label="Close story">${icon('x')}</button>
+        </div>
+        ${n.posterUrl
+          ? `<img class="story-poster" src="${esc(n.posterUrl)}" alt="">`
+          : `<div class="story-poster-graphic">
+              <div class="pg-ico">${icon(storyIconName(n))}</div>
+              <div>
+                <div class="pg-kicker">${esc(n.kicker || 'Farmer Merit')}</div>
+                <div class="pg-val">${esc(n.highlight || n.title)}</div>
+              </div>
+            </div>`}
+        <div class="story-content">
+          <h2${ml(n.title)}>${esc(n.title)}</h2>
+          <p${ml(n.body)}>${esc(n.body)}</p>
+          ${n.eligibility ? `<p style="font-size:.84rem;opacity:.9"><b>Eligibility:</b> ${esc(n.eligibility)}</p>` : ''}
+          <div class="story-meta-row">
+            <span class="story-chip">${icon('pin')}${esc(scope)}</span>
+            ${n.deadline ? `<span class="story-chip deadline">${icon('clock')}${esc(/^\d{4}-/.test(n.deadline) ? 'Apply by ' + n.deadline : n.deadline)}</span>` : ''}
+            ${n.pinnedFirst ? `<span class="story-chip">${icon('pinned')}Pinned · Official</span>` : ''}
+          </div>
+        </div>
+        <div class="story-actions">
+          ${actionBtn}
+          ${n.kind === 'notice' && ['farmer', 'mentor', 'vendor', 'officer'].includes(state.user?.role)
+            ? `<a class="btn small ${actionBtn ? 'ghost-light' : ''}" href="#/inbox" data-sclose="1">${state.user?.role === 'officer' ? 'Officer Dashboard' : 'View in Inbox'}</a>`
+            : `<button type="button" class="btn small ${actionBtn ? 'ghost-light' : ''}" data-sclose="1">Close</button>`}
+        </div>
+      </article>
+      <button type="button" class="story-nav next" data-snav="1" aria-label="Next story" ${idx >= stories.length - 1 ? 'disabled' : ''}>${icon('chevron')}</button>
+    </div>`;
+    timer = setTimeout(() => {
+      if (idx < stories.length - 1) { idx++; render(); } else close();
+    }, 6500);
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowRight' && idx < stories.length - 1) { idx++; render(); }
+    else if (e.key === 'ArrowLeft' && idx > 0) { idx--; render(); }
+  };
+  dlg.onclick = (e) => {
+    if (e.target.closest('[data-sclose]')) return close();
+    const nav = e.target.closest('[data-snav]');
+    if (nav) {
+      const next = idx + Number(nav.dataset.snav);
+      if (next >= 0 && next < stories.length) { idx = next; render(); }
+      return;
+    }
+    if (e.target === dlg || e.target.classList.contains('story-stage')) close();
+  };
+  dlg.oncancel = (e) => { e.preventDefault(); close(); };
+  document.addEventListener('keydown', onKey);
+  if (!dlg.open) dlg.showModal();
+  render();
+}
 
 // ---------------- feed ----------------
+function feedMarketCard(p) {
+  const thumb = p.photos?.[0]
+    ? `<img src="${esc(p.photos[0])}" alt="${esc(p.name)}" loading="lazy">`
+    : productEmoji(p);
+  return `<article class="card feed-market-card">
+    <div class="fm-thumb">${thumb}</div>
+    <div class="fm-main">
+      <div class="row spread"><span class="tag">${icon('market')}Marketplace</span><span class="muted small">${esc(p.subDistrict || p.district)}</span></div>
+      <div class="fm-title"${ml(p.name)}>${esc(p.name)}</div>
+      <div class="price">${money(p.price)} <small>/ ${esc(p.unit)} · ${esc(p.farmName || p.farmerName)}</small></div>
+    </div>
+    <button type="button" class="btn small" data-product="${esc(p.id)}">${state.user?.role === 'consumer' ? 'Buy' : 'View'}</button>
+  </article>`;
+}
+
 function postCard(p) {
   const [label, color, ico] = POST_TYPES[p.type] || POST_TYPES.update;
   const isOfficial = p.type === 'official' || p.author.role === 'officer';
@@ -124,7 +1118,9 @@ function postCard(p) {
       <div class="slides">${p.photos.map((src, i) => `<img src="${esc(src)}" alt="Photo ${i + 1} from ${esc(p.author.name)}" loading="lazy" decoding="async">`).join('')}</div>
       ${p.photos.length > 1 ? `<div class="dots">${p.photos.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}
       <span class="burst" aria-hidden="true">${icon('heart')}</span></div>` : '';
-  const video = p.video ? `<video class="post-video" src="${esc(p.video)}" controls playsinline preload="metadata"></video>` : '';
+  const yt = p.youtubeUrl || (p.youtubeId ? `https://www.youtube.com/watch?v=${p.youtubeId}` : '');
+  const video = yt ? youtubeCard(yt, p.text || 'root video update')
+    : p.video ? `<div class="post-video-wrap"><video class="post-video" src="${esc(p.video)}" autoplay muted loop playsinline preload="metadata" controls></video></div>` : '';
   return `<article class="card post ${isOfficial ? 'official' : ''}" id="post-${p.id}" data-id="${p.id}">
     <header class="post-head">${avatar(p.author)}
       <div class="ph-main"><div class="ph-name">${nameLine(p.author)}${roleBadge(p.author)}</div>
@@ -154,6 +1150,7 @@ function bindPosts(container, posts, { onTag } = {}) {
     const p = byId(id); if (!p) return;
     const r = await api(`/posts/${id}/like`, { method: 'POST', body: liked === undefined ? {} : { liked } });
     Object.assign(p, { liked: r.liked, likes: r.likes });
+    if (r.liked) trackInteraction('like', { id, category: p.type, tags: p.tags || [] });
     container.querySelectorAll(`[data-like="${id}"]`).forEach((b) => { b.classList.toggle('on', r.liked); b.setAttribute('aria-pressed', r.liked); b.classList.remove('pop'); void b.offsetWidth; if (r.liked) b.classList.add('pop'); });
     container.querySelectorAll(`[data-likes="${id}"]`).forEach((s) => { s.innerHTML = r.likes ? `<b>${r.likes}</b> like${r.likes === 1 ? '' : 's'}` : ''; });
   };
@@ -162,6 +1159,7 @@ function bindPosts(container, posts, { onTag } = {}) {
     const p = byId(id); if (!p) return;
     const r = await api(`/posts/${id}/bookmark`, { method: 'POST', body: {} });
     p.bookmarked = r.bookmarked;
+    if (r.bookmarked) trackInteraction('save', { id, category: p.type, tags: p.tags || [] });
     container.querySelectorAll(`[data-save="${id}"]`).forEach((b) => { b.classList.toggle('on', r.bookmarked); b.setAttribute('aria-pressed', r.bookmarked); });
     toast(r.bookmarked ? 'Post saved' : 'Removed from saved');
   };
@@ -170,9 +1168,11 @@ function bindPosts(container, posts, { onTag } = {}) {
     if (navigator.share) { try { await navigator.share({ title: 'root update', url }); return; } catch { /* fallback */ } }
     try { await navigator.clipboard.writeText(url); toast('Link copied'); } catch { toast(url); }
   };
+  bindYouTubePlayers(container);
   container.addEventListener('click', async (e) => {
     const t = e.target;
     try {
+      const prod = t.closest('[data-product]'); if (prod) return await showProduct(prod.dataset.product);
       const like = t.closest('[data-like]'); if (like) return await setLike(like.dataset.like);
       const save = t.closest('[data-save]'); if (save) return await toggleSave(save.dataset.save);
       const sh = t.closest('[data-share]'); if (sh) return await sharePost(sh.dataset.share);
@@ -238,35 +1238,288 @@ function autogrow(ta) {
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); ta.form.requestSubmit(); } });
 }
 
-function composeSheet(onDone) {
-  const officer = state.user?.role === 'officer';
-  const types = officer ? POST_TYPES : { update: POST_TYPES.update, seed: POST_TYPES.seed, method: POST_TYPES.method };
-  openModal(`<h2>New post</h2>
-    <form class="form" id="postf">
-      <div class="seg" role="radiogroup" aria-label="Post type">${Object.entries(types).map(([k, [l, , ico]], i) => `<label><input type="radio" name="type" value="${k}" ${(officer ? k === 'official' : i === 0) ? 'checked' : ''}><span>${icon(ico)}${l}</span></label>`).join('')}</div>
-      <textarea name="text" maxlength="2200" placeholder="Share a crop update, seed poster, or method… · കൃഷിയിടത്തിലെ വിശേഷങ്ങൾ…" aria-label="Post text" style="min-height:110px"></textarea>
-      <div><label for="ptags">Tags <span class="muted">(optional, comma separated)</span></label><input id="ptags" name="tags" placeholder="e.g. paddy, organic, subsidy"></div>
-      ${officer ? '<label class="check"><input type="checkbox" name="pinned" checked> Pin official update to top of Feeds</label>' : ''}
-      ${pickerHtml(4, 'Add photos', true)}
-      <button class="btn block" type="submit">${icon('send')}Share post</button>
-    </form>`);
-  const f = $('#postf');
-  const picker = photoPicker(f.querySelector('.picker'), { max: 4, allowVideo: true });
-  const ta = f.text;
-  ta.addEventListener('input', () => { if (ML_RE.test(ta.value)) ta.setAttribute('lang', 'ml'); else ta.removeAttribute('lang'); });
-  onSubmit(f, async (d) => {
-    if (!d.text.trim() && !picker.count()) throw new Error('Write something or add media');
+function openSignInModal(reason = 'Sign in to post updates, share YouTube links, or upload videos.') {
+  openModal(`<h2>Sign in to root</h2>
+    <p class="muted small">${esc(reason)}</p>
+    <div id="qm-err" class="cm-err" role="alert" hidden></div>
+    <form class="form" id="qm-login">
+      <div><label for="qm-email">Email</label><input id="qm-email" name="email" type="email" required autocomplete="email" placeholder="farmer@demo.in"></div>
+      <div><label for="qm-pass">Password</label><input id="qm-pass" name="password" type="password" required autocomplete="current-password" placeholder="Enter your password"></div>
+      <button class="btn block" type="submit">Sign in</button>
+    </form>
+    <div class="row section" style="gap:.5rem">
+      <button type="button" class="btn secondary small" style="flex:1" id="qm-switch">${icon('switch')}Demo Roles</button>
+      <a class="btn secondary small" style="flex:1" href="#/register" data-close>Create Account</a>
+    </div>`);
+  const f = $('#qm-login');
+  const errEl = $('#qm-err');
+  $('#qm-switch')?.addEventListener('click', () => openSwitchRoleModal());
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errEl.hidden = true;
     const btn = f.querySelector('[type=submit]');
-    if (picker.count()) btn.lastChild.textContent = 'Uploading media…';
+    const prev = btn.textContent;
+    btn.disabled = true; btn.textContent = 'Signing in…';
     try {
-      const up = await picker.upload();
-      await api('/posts', { method: 'POST', body: { type: d.type, text: d.text, tags: d.tags, pinned: Boolean(d.pinned), photos: up.photos, video: up.video } });
-    } finally { btn.lastChild.textContent = 'Share post'; }
-    closeModal(); toast('Posted to Feeds'); onDone?.();
+      const res = await api('/login', { method: 'POST', body: { email: f.email.value.trim(), password: f.password.value } });
+      closeModal();
+      await authDone(res);
+    } catch (err) {
+      errEl.textContent = err.message || 'Sign in failed';
+      errEl.hidden = false;
+    } finally {
+      btn.disabled = false; btn.textContent = prev;
+    }
   });
 }
 
-async function feedView(container, { author, postId } = {}) {
+async function uploadVideoFile(file) {
+  const ct = file.type || (file.name?.toLowerCase().endsWith('.webm') ? 'video/webm' : 'video/mp4');
+  const res = await fetch('/api/upload', {
+    method: 'POST',
+    headers: {
+      'Content-Type': ct,
+      'X-Filename': file.name || 'video.mp4',
+      Authorization: `Bearer ${state.token}`,
+    },
+    body: file,
+  }).catch(() => { throw new Error(navigator.onLine ? 'Could not reach the server' : 'You are offline'); });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || (res.status === 413 ? 'Video is too large (max 25 MB)' : `Upload failed (${res.status})`));
+  return data.url;
+}
+
+function composeSheet(onDone, { defaultMode } = {}) {
+  if (!state.user) {
+    openSignInModal('Sign in to create posts, share YouTube links, or upload videos.');
+    return;
+  }
+  const allowPhotos = canUploadPhotos();
+  const officer = state.user?.role === 'officer';
+  const types = officer ? POST_TYPES : { update: POST_TYPES.update, seed: POST_TYPES.seed, method: POST_TYPES.method };
+  const fields = state.meta.interestFields?.length ? state.meta.interestFields : INTEREST_FIELDS;
+  let mode = ['post', 'youtube', 'upload'].includes(defaultMode) ? defaultMode : 'post';
+
+  openModal(`<h2>New Post / Video</h2>
+    <div class="seg compose-mode-tabs" id="cm-tabs" role="tablist" aria-label="Create type">
+      <button type="button" data-cm="post" class="${mode === 'post' ? 'active' : ''}">${icon('image')}Post</button>
+      <button type="button" data-cm="youtube" class="${mode === 'youtube' ? 'active' : ''}">${icon('reels')}YouTube Link</button>
+      <button type="button" data-cm="upload" class="${mode === 'upload' ? 'active' : ''}">${icon('video')}Upload Video</button>
+    </div>
+
+    <div id="cm-post" ${mode === 'post' ? '' : 'hidden'}>
+      <form class="form section" id="postf" novalidate>
+        <div class="cm-err" id="postf-err" role="alert" hidden></div>
+        <div class="seg" role="radiogroup" aria-label="Post type">${Object.entries(types).map(([k, [l, , ico]], i) => `<label><input type="radio" name="type" value="${k}" ${(officer ? k === 'official' : i === 0) ? 'checked' : ''}><span>${icon(ico)}${l}</span></label>`).join('')}</div>
+        <textarea name="text" maxlength="2200" placeholder="Share a crop update, seed poster, or method… · കൃഷിയിടത്തിലെ വിശേഷങ്ങൾ…" aria-label="Post text" style="min-height:110px"></textarea>
+        <div><label for="ptags">Tags <span class="muted">(optional, comma separated)</span></label><input id="ptags" name="tags" placeholder="e.g. paddy, organic, subsidy"></div>
+        ${officer ? '<label class="check"><input type="checkbox" name="pinned" checked> Pin official update to top of Feeds</label>' : ''}
+        ${allowPhotos ? pickerHtml(4, 'Add photos') : '<p class="muted small" style="margin:0">Tip: switch to <b>YouTube Link</b> or <b>Upload Video</b> above to share videos &amp; Reels.</p>'}
+        <button class="btn block" type="submit">${icon('send')}<span>Share post</span></button>
+      </form>
+    </div>
+
+    <div id="cm-youtube" ${mode === 'youtube' ? '' : 'hidden'}>
+      <form class="form section" id="ytf" novalidate>
+        <div class="cm-err" id="ytf-err" role="alert" hidden></div>
+        <p class="muted small" style="margin:0">Paste any <code>youtube.com/watch?v=</code>, <code>youtu.be/</code>, or <code>youtube.com/shorts/</code> URL. Shorts automatically appear in the <b>Reels</b> tab.</p>
+        <div><label for="cm-yt-url">YouTube Link</label><input id="cm-yt-url" name="youtubeUrl" type="url" inputmode="url" placeholder="https://youtube.com/shorts/..."></div>
+        <div id="cm-yt-status" class="muted small" hidden></div>
+        <div id="cm-yt-prev" class="yt-preview-host"></div>
+        <div><label for="cm-yt-title">Caption / Title <span class="muted">(auto-filled)</span></label><input id="cm-yt-title" name="title" maxlength="180" placeholder="Auto-filled from link"></div>
+        <div class="two">
+          <div><label for="cm-yt-cat">Category</label><select id="cm-yt-cat" name="category">${fields.map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
+          <div><label for="cm-yt-type">Display as</label><select id="cm-yt-type" name="type"><option value="auto">Auto (Shorts → Reel)</option><option value="short">Reel (9:16)</option><option value="video">Feed Video (16:9)</option></select></div>
+        </div>
+        <div><label for="cm-yt-tags">Tags <span class="muted">(optional, comma separated)</span></label><input id="cm-yt-tags" name="tags" placeholder="e.g. paddy, kerala, organic"></div>
+        <button class="btn block" type="submit">${icon('send')}<span>Publish Video / Reel</span></button>
+      </form>
+    </div>
+
+    <div id="cm-upload" ${mode === 'upload' ? '' : 'hidden'}>
+      <form class="form section" id="upvf" novalidate>
+        <div class="cm-err" id="upvf-err" role="alert" hidden></div>
+        <p class="muted small" style="margin:0">Upload an <b>MP4</b> or <b>WebM</b> video (max 25 MB). Plays natively with autoplay, mute &amp; loop inside Feeds and Reels.</p>
+        <label class="upload-drop" id="upv-drop">
+          <input type="file" id="upv-file" accept="video/mp4,video/webm,.mp4,.webm" hidden>
+          <span class="mi">${icon('video')}</span>
+          <b id="upv-label">Choose MP4 or WebM video</b>
+          <span class="muted small">Vertical clips look best in Reels (9:16)</span>
+        </label>
+        <div id="upv-prev" hidden><video id="upv-video" class="nv-preview-vid" autoplay muted loop playsinline controls></video></div>
+        <div><label for="upv-title">Caption / Title</label><input id="upv-title" name="title" maxlength="180" placeholder="e.g. Drip fertigation setup in my banana plot"></div>
+        <div class="two">
+          <div><label for="upv-cat">Category</label><select id="upv-cat" name="category">${fields.map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
+          <div><label for="upv-type">Display as</label><select id="upv-type" name="type"><option value="short">Reel (9:16)</option><option value="video">Feed Video (16:9)</option></select></div>
+        </div>
+        <div><label for="upv-tags">Tags <span class="muted">(optional, comma separated)</span></label><input id="upv-tags" name="tags" placeholder="e.g. organic, harvest"></div>
+        <button class="btn block" type="submit">${icon('send')}<span>Upload &amp; Publish</span></button>
+      </form>
+    </div>`);
+
+  const showErr = (el, msg) => { if (!el) return; el.textContent = msg; el.hidden = !msg; };
+  const setBusy = (btn, busy, label) => {
+    if (!btn) return;
+    btn.disabled = busy;
+    btn.classList.toggle('is-loading', busy);
+    const span = btn.querySelector('span');
+    if (span) span.textContent = label;
+  };
+  const setMode = (next) => {
+    mode = next;
+    document.querySelectorAll('#cm-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.cm === next));
+    $('#cm-post').hidden = next !== 'post';
+    $('#cm-youtube').hidden = next !== 'youtube';
+    $('#cm-upload').hidden = next !== 'upload';
+  };
+  $('#cm-tabs')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cm]');
+    if (b) setMode(b.dataset.cm);
+  });
+
+  // Post form
+  const pf = $('#postf');
+  if (pf) {
+    const errEl = $('#postf-err');
+    const pickerEl = pf.querySelector('.picker');
+    const picker = pickerEl ? photoPicker(pickerEl, { max: 4 }) : null;
+    pf.text.addEventListener('input', () => { if (ML_RE.test(pf.text.value)) pf.text.setAttribute('lang', 'ml'); else pf.text.removeAttribute('lang'); });
+    pf.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showErr(errEl, '');
+      const text = pf.text.value;
+      if (!text.trim() && !(picker?.count())) return showErr(errEl, 'Write something or add a photo before posting.');
+      const btn = pf.querySelector('[type=submit]');
+      setBusy(btn, true, picker?.count() ? 'Uploading photos…' : 'Posting…');
+      try {
+        const up = picker ? await picker.upload() : { photos: [] };
+        const res = await api('/posts', {
+          method: 'POST',
+          body: { type: pf.type.value, text, tags: pf.tags.value, pinned: Boolean(pf.pinned?.checked), photos: up.photos },
+        });
+        closeModal();
+        toast('Posted to Feeds');
+        onDone?.({ kind: 'post', post: res });
+      } catch (err) {
+        showErr(errEl, err.message || 'Could not publish post.');
+      } finally {
+        setBusy(btn, false, 'Share post');
+      }
+    });
+  }
+
+  // YouTube link form
+  const yf = $('#ytf');
+  if (yf) {
+    const errEl = $('#ytf-err');
+    const prev = $('#cm-yt-prev');
+    const st = $('#cm-yt-status');
+    let lastId = '', timer;
+    yf.youtubeUrl.addEventListener('input', () => {
+      clearTimeout(timer);
+      showErr(errEl, '');
+      const val = yf.youtubeUrl.value.trim();
+      const id = parseYouTubeId(val);
+      if (!val) { prev.innerHTML = ''; st.hidden = true; lastId = ''; return; }
+      if (!id) { prev.innerHTML = ''; st.hidden = false; st.textContent = 'Enter a valid youtube.com/watch?v=, youtu.be/, or youtube.com/shorts/ URL.'; return; }
+      const isShort = /\/shorts\//i.test(val);
+      st.textContent = isShort ? 'Detected vertical Short — will publish as a Reel.' : 'Fetching video details…';
+      st.hidden = false;
+      prev.innerHTML = `<div class="nv-prev-thumb ${isShort ? 'is-short' : ''}"><img src="https://img.youtube.com/vi/${id}/hqdefault.jpg" alt="Preview"></div>`;
+      if (id === lastId) return;
+      lastId = id;
+      timer = setTimeout(async () => {
+        try {
+          const meta = await api('/videos/oembed?url=' + encodeURIComponent(val));
+          if (meta.title && !yf.title.value) yf.title.value = meta.title;
+          st.textContent = meta.title ? `${isShort ? 'Reel ready' : 'Video ready'}: ${meta.title}` : 'Preview ready — add a caption below.';
+        } catch {
+          st.textContent = 'Preview ready — add a caption below.';
+        }
+      }, 300);
+    });
+    yf.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showErr(errEl, '');
+      const val = yf.youtubeUrl.value.trim();
+      if (!val) return showErr(errEl, 'Paste a YouTube URL first.');
+      if (!parseYouTubeId(val)) return showErr(errEl, 'Invalid YouTube link. Use youtube.com/watch?v=..., youtu.be/..., or youtube.com/shorts/...');
+      const finalType = yf.type.value === 'auto' ? (/\/shorts\//i.test(val) ? 'short' : 'video') : yf.type.value;
+      const btn = yf.querySelector('[type=submit]');
+      setBusy(btn, true, 'Publishing video…');
+      try {
+        const res = await api('/videos', {
+          method: 'POST',
+          body: { youtubeUrl: val, title: yf.title.value.trim(), category: yf.category.value, type: finalType, tags: yf.tags.value },
+        });
+        closeModal();
+        toast(finalType === 'short' ? 'Reel published to Feeds & Reels!' : 'Video published to Feeds!');
+        onDone?.({ kind: 'video', video: res.video, postId: res.postId });
+      } catch (err) {
+        showErr(errEl, err.message || 'Could not publish YouTube video.');
+      } finally {
+        setBusy(btn, false, 'Publish Video / Reel');
+      }
+    });
+  }
+
+  // Video file upload form
+  const uf = $('#upvf');
+  if (uf) {
+    const errEl = $('#upvf-err');
+    let selectedFile = null;
+    let objUrl = '';
+    const fileIn = $('#upv-file');
+    fileIn.addEventListener('change', () => {
+      showErr(errEl, '');
+      const file = fileIn.files?.[0];
+      if (!file) return;
+      if (!['video/mp4', 'video/webm'].includes(file.type) && !/\.(mp4|webm)$/i.test(file.name)) {
+        fileIn.value = '';
+        selectedFile = null;
+        return showErr(errEl, 'Only MP4 (.mp4) or WebM (.webm) video files are supported.');
+      }
+      if (file.size > 25 * 1024 * 1024) {
+        fileIn.value = '';
+        selectedFile = null;
+        return showErr(errEl, `File is ${(file.size / 1048576).toFixed(1)} MB — max allowed size is 25 MB.`);
+      }
+      selectedFile = file;
+      if (objUrl) URL.revokeObjectURL(objUrl);
+      objUrl = URL.createObjectURL(file);
+      $('#upv-label').textContent = `${file.name} (${(file.size / 1048576).toFixed(1)} MB)`;
+      $('#upv-video').src = objUrl;
+      $('#upv-prev').hidden = false;
+    });
+    uf.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showErr(errEl, '');
+      if (!selectedFile) return showErr(errEl, 'Choose an MP4 or WebM video file first.');
+      const title = uf.title.value.trim();
+      if (!title) return showErr(errEl, 'Enter a short caption or title for your video.');
+      const btn = uf.querySelector('[type=submit]');
+      setBusy(btn, true, `Uploading ${(selectedFile.size / 1048576).toFixed(1)} MB…`);
+      try {
+        const videoUrl = await uploadVideoFile(selectedFile);
+        setBusy(btn, true, 'Publishing to feed…');
+        const res = await api('/videos', {
+          method: 'POST',
+          body: { videoUrl, title, category: uf.category.value, type: uf.type.value, tags: uf.tags.value },
+        });
+        closeModal();
+        toast(uf.type.value === 'short' ? 'Reel uploaded to Feeds & Reels!' : 'Video uploaded to Feeds!');
+        onDone?.({ kind: 'video', video: res.video, postId: res.postId });
+      } catch (err) {
+        showErr(errEl, err.message || 'Video upload failed. Please try again.');
+      } finally {
+        setBusy(btn, false, 'Upload & Publish');
+        if (objUrl) URL.revokeObjectURL(objUrl);
+      }
+    });
+  }
+}
+
+async function feedView(container, { author, postId, savedOnly = false } = {}) {
   if (postId) {
     const p = await api(`/posts/${encodeURIComponent(postId)}`);
     container.innerHTML = `<a class="btn secondary small" href="#/feeds">${icon('back')}All Feeds</a><div id="posts" class="feed section"></div>`;
@@ -275,45 +1528,193 @@ async function feedView(container, { author, postId } = {}) {
     bindPosts(list, [p]);
     return;
   }
-  let type = '', saved = false, tag = '', district = '', subDistrict = '', next = null, posts = [];
-  if (!author) {
-    const ds = state.meta.districts || [];
-    const sds = state.meta.subDistricts || [];
+  let type = '', saved = Boolean(savedOnly), tag = '', next = null, posts = [];
+  // Default Home / Feed to All Kerala, while boosting user's district/sub-district to the top.
+  let district = '', subDistrict = '';
+  let manualRegion = false;
+  const userDist = state.user?.district || '';
+  const userSub = state.user?.subDistrict || '';
+  let stories = [], featuredProducts = [], feedVideos = [];
+  const videosMap = new Map();
+  let nativeCtl = null;
+
+  if (!author && !savedOnly) {
     container.innerHTML = `
-      ${canPostFeed() ? `<button class="card compose-prompt" id="compose">${avatar(state.user)}<span class="muted">${state.user.role === 'officer' ? 'Publish an official Krishi Bhavan update or poster…' : 'Share a crop update, seed poster, or method…'}</span>${icon('image')}</button>` : ''}
-      <div class="section search">${icon('search')}<input id="fq" type="search" placeholder="Search feeds, crops, Krishi Bhavan notices…" aria-label="Search feeds"></div>
-      <div class="filter-bar">
-        <select id="fd" aria-label="Filter by district"><option value="">All districts</option>${ds.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('')}</select>
-        <select id="fsd" aria-label="Filter by sub-district"><option value="">All sub-districts</option>${sds.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('')}</select>
+      <div id="stories-host"></div>
+      <div class="feed-toolbar">
+        <div class="filter-bar">
+          <select id="fd" aria-label="Filter by district"></select>
+          <select id="fsd" aria-label="Filter by sub-district"></select>
+        </div>
+        <div class="chips" id="ptype">
+          <button data-t="" class="active">All</button>
+          <button data-t="official">${icon('office')}Krishi Bhavan</button>
+          <button data-t="update">Crop Updates</button>
+          <button data-t="seed">Seed Posters</button>
+          <button data-t="method">Methods</button>
+          ${state.user ? `<button data-saved="1">${icon('bookmark')}Saved</button>` : ''}
+        </div>
       </div>
-      <div class="chips" id="ptype">
-        <button data-t="" class="active">All</button>
-        <button data-t="official">${icon('office')}Krishi Bhavan</button>
-        <button data-t="update">Crop Updates</button>
-        <button data-t="seed">Seed Posters</button>
-        <button data-t="method">Methods</button>
-        ${state.user ? `<button data-saved="1">${icon('bookmark')}Saved</button>` : ''}
-      </div>
+      ${state.user ? `<button class="card compose-prompt compact" id="compose">${avatar(state.user)}<span class="muted">${state.user.role === 'officer' ? 'Publish an official Krishi Bhavan update or story…' : 'Share a harvest update, Reel, or video…'}</span>${icon('video')}</button>` : ''}
       <div id="active-tag" class="section" hidden></div>
-      <div id="posts" class="feed section"></div><div id="more-wrap" class="more-wrap"></div>`;
+      <div id="posts" class="feed section"></div>
+      <div id="kerala-fallback" class="feed section" hidden></div>
+      <div id="more-wrap" class="more-wrap"></div>`;
+    const fdEl = container.querySelector('#fd');
+    const fsdEl = container.querySelector('#fsd');
+    const loadStoriesForRegion = async (distVal) => {
+      let liveNotices = [];
+      try {
+        const qs = distVal ? `?district=${encodeURIComponent(distVal)}` : '';
+        liveNotices = await api('/stories' + qs);
+      } catch { /* keep catalog stories on offline */ }
+      stories = buildStoriesList(liveNotices);
+      const sh = container.querySelector('#stories-host');
+      if (sh) sh.innerHTML = storiesBarHtml(stories, { canAdd: state.user?.role === 'officer' });
+    };
+    const sh = container.querySelector('#stories-host');
+    if (sh) {
+      sh.addEventListener('click', (e) => {
+        if (e.target.closest('[data-story-add]')) return (location.hash = '#/inbox');
+        const btn = e.target.closest('[data-story-idx]');
+        if (btn) openStoryViewer(stories, Number(btn.dataset.storyIdx), (seenIdx) => {
+          sh.querySelector(`[data-story-idx="${seenIdx}"]`)?.classList.add('seen');
+        });
+      });
+    }
+    if (window.bindDistrictPair) {
+      window.bindDistrictPair(fdEl, fsdEl, {
+        initialDistrict: '',
+        initialSubDistrict: '',
+        extraDistricts: state.meta.districts || [],
+        allOption: true,
+        onChange: (dVal, sVal) => {
+          const distChanged = dVal !== district;
+          district = dVal;
+          subDistrict = sVal;
+          manualRegion = Boolean(district || subDistrict);
+          if (distChanged) loadStoriesForRegion(district || userDist);
+          load(true);
+        },
+      });
+    }
+    try {
+      const [sList, pList, vRes] = await Promise.all([
+        api('/stories' + (userDist ? `?district=${encodeURIComponent(userDist)}` : '')),
+        api('/products'),
+        api('/videos?' + new URLSearchParams({
+          limit: '20',
+          ...prefsStore.queryParams(),
+          ...(userDist && { boostDistrict: userDist }),
+          ...(userSub && { boostSubDistrict: userSub }),
+        })),
+      ]);
+      featuredProducts = pList.slice(0, 3);
+      feedVideos = vRes.videos || [];
+      feedVideos.forEach((v) => videosMap.set(v.videoId, v));
+      stories = buildStoriesList(sList);
+      if (sh) sh.innerHTML = storiesBarHtml(stories, { canAdd: state.user?.role === 'officer' });
+    } catch {
+      stories = buildStoriesList([]);
+      if (sh) sh.innerHTML = storiesBarHtml(stories, { canAdd: state.user?.role === 'officer' });
+    }
+    nativeCtl = bindNativePlayers(container, { threshold: 0.6, videosMap });
   } else container.innerHTML = '<div id="posts" class="feed"></div><div id="more-wrap" class="more-wrap"></div>';
 
   const list = container.querySelector('#posts');
+  const fallbackWrap = container.querySelector('#kerala-fallback');
   const moreWrap = container.querySelector('#more-wrap');
   const tagBanner = container.querySelector('#active-tag');
+
+  const renderInterleaved = (postItems, videoItems) => {
+    const out = [];
+    // Avoid showing the same video twice if a mirrored post already carries it
+    const shownVidIds = new Set(postItems.map((p) => p.youtubeId || p.videoId || p.video).filter(Boolean));
+    const freshVids = videoItems.filter((v) => !shownVidIds.has(v.videoId) && !shownVidIds.has(v.videoUrl));
+    let vi = 0;
+    const maxLen = Math.max(postItems.length, 0);
+    for (let i = 0; i < maxLen; i++) {
+      out.push(postCard(postItems[i]));
+      // Interleave a native-feel video/Reel card after every 1–2 posts
+      if (!author && !saved && !type && !tag && vi < freshVids.length && (i === 0 || i % 2 === 1)) {
+        out.push(feedVideoCard(freshVids[vi++]));
+      }
+      if (!author && !saved && !type && !tag && featuredProducts.length && (i === 2 || i === 6)) {
+        const prod = featuredProducts[Math.floor(i / 3) % featuredProducts.length];
+        if (prod) out.push(feedMarketCard(prod));
+      }
+    }
+    // Append remaining videos seamlessly inside the main vertical feed stream
+    if (!author && !saved && !type && !tag && !next) {
+      while (vi < freshVids.length) {
+        out.push(feedVideoCard(freshVids[vi++]));
+      }
+    }
+    return out.join('');
+  };
+
   const load = async (reset) => {
-    if (reset) { next = null; posts.length = 0; list.innerHTML = ''; }
-    const q = container.querySelector('#fq')?.value || '';
+    if (reset) {
+      next = null; posts.length = 0; list.innerHTML = '';
+      if (fallbackWrap) { fallbackWrap.hidden = true; fallbackWrap.innerHTML = ''; }
+    }
+    const q = state.feedQuery || '';
+    const useBoost = !author && !saved && !manualRegion;
     const params = new URLSearchParams({
       ...(type && { type }), ...(author && { author }), ...(saved && { saved: '1' }),
       ...(tag && { tag }), ...(district && { district }), ...(subDistrict && { subDistrict }),
+      ...(useBoost && userDist && { boostDistrict: userDist }),
+      ...(useBoost && userSub && { boostSubDistrict: userSub }),
       ...(q && { q }), ...(next && { before: next }), limit: 8,
     });
     const r = await api('/posts?' + params);
+    const startIdx = posts.length;
     posts.push(...r.posts);
     next = r.next;
-    list.insertAdjacentHTML('beforeend', r.posts.map(postCard).join(''));
-    if (!posts.length) list.innerHTML = `<div class="empty card"><span class="big">${icon('feed')}</span>${saved ? 'No saved posts yet.' : author ? 'No posts yet.' : 'No posts match your filter yet.'}</div>`;
+
+    if (reset) {
+      const vidsToMix = (!author && !saved && !type && !tag && !q && !manualRegion) ? feedVideos : [];
+      list.innerHTML = renderInterleaved(posts, vidsToMix);
+      if (manualRegion && !q && !type && !saved && !tag && fallbackWrap && posts.length < 3) {
+        try {
+          const allR = await api('/posts?' + new URLSearchParams({ limit: '6', ...(userDist && { boostDistrict: userDist }) }));
+          const seenIds = new Set(posts.map((p) => p.id));
+          const extraPosts = (allR.posts || []).filter((p) => !seenIds.has(p.id));
+          const fbItems = renderInterleaved(extraPosts, feedVideos.slice(0, 6));
+          if (fbItems) {
+            fallbackWrap.hidden = false;
+            fallbackWrap.innerHTML = `<div class="kerala-divider"><span>More across Kerala</span><button type="button" class="link small" id="clr-region">Show All</button></div>${fbItems}`;
+            bindPosts(fallbackWrap, extraPosts, { onTag: () => {} });
+            fallbackWrap.querySelector('#clr-region')?.addEventListener('click', () => {
+              district = ''; subDistrict = ''; manualRegion = false;
+              const fd = container.querySelector('#fd'), fsd = container.querySelector('#fsd');
+              if (fd && fsd && window.bindDistrictPair) { fd.value = ''; window.populateSubDistricts(fsd, '', { allowAll: true }); }
+              load(true);
+            });
+          }
+        } catch { /* ignore */ }
+      }
+    } else {
+      const html = r.posts.map((p, idx) => {
+        const absIdx = startIdx + idx;
+        return postCard(p) + (absIdx === 7 && featuredProducts[1] ? feedMarketCard(featuredProducts[1]) : '');
+      }).join('');
+      list.insertAdjacentHTML('beforeend', html);
+    }
+
+    if (!posts.length) {
+      if (saved || author || q || tag) {
+        list.innerHTML = `<div class="empty card"><span class="big">${icon('feed')}</span>${saved ? 'No saved posts yet.' : author ? 'No posts yet.' : 'No posts match your search yet.'}</div>`;
+      } else if (manualRegion) {
+        const placeLabel = esc([subDistrict, district].filter(Boolean).join(', '));
+        list.innerHTML = `<div class="card region-note"><span>No posts in <b>${placeLabel}</b> yet — showing more across Kerala below.</span></div>`;
+      } else if (feedVideos.length) {
+        list.innerHTML = feedVideos.map(feedVideoCard).join('');
+      } else {
+        list.innerHTML = `<div class="empty card"><span class="big">${icon('feed')}</span>No posts yet. Be the first to share!</div>`;
+      }
+    }
+    nativeCtl?.observeAll();
     list.querySelectorAll('.slides:not([data-b])').forEach((sl) => { sl.dataset.b = 1; sl.addEventListener('scroll', () => { const i = Math.round(sl.scrollLeft / sl.clientWidth); sl.parentElement.querySelectorAll('.dots i').forEach((d, j) => d.classList.toggle('on', i === j)); }, { passive: true }); });
     requestAnimationFrame(() => list.querySelectorAll('.caption.clamp').forEach((c) => { if (c.scrollHeight > c.clientHeight + 2) c.nextElementSibling.hidden = false; }));
     moreWrap.innerHTML = next ? '<button class="btn secondary small" id="more">Load more</button>' : '';
@@ -335,11 +1736,18 @@ async function feedView(container, { author, postId } = {}) {
     io.observe(moreWrap);
     state.cleanups.push(() => io.disconnect());
   }
-  container.querySelector('#compose')?.addEventListener('click', () => composeSheet(() => load(true)));
-  let ft;
-  container.querySelector('#fq')?.addEventListener('input', () => { clearTimeout(ft); ft = setTimeout(() => load(true), 250); });
-  container.querySelector('#fd')?.addEventListener('change', (e) => { district = e.target.value; load(true); });
-  container.querySelector('#fsd')?.addEventListener('change', (e) => { subDistrict = e.target.value; load(true); });
+  container.querySelector('#compose')?.addEventListener('click', () => composeSheet((created) => {
+    if (created?.video?.videoId) {
+      feedVideos = [created.video, ...feedVideos.filter((x) => x.videoId !== created.video.videoId)];
+      videosMap.set(created.video.videoId, created.video);
+    }
+    load(true);
+  }));
+  if (!author && !savedOnly) {
+    const onSearch = () => load(true).catch((err) => toast(err.message, true));
+    state.onFeedSearch = onSearch;
+    state.cleanups.push(() => { if (state.onFeedSearch === onSearch) state.onFeedSearch = null; });
+  }
   container.querySelector('#ptype')?.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.saved) { saved = true; type = ''; } else { saved = false; type = b.dataset.t || ''; }
@@ -673,8 +2081,8 @@ function editProfileSheet(onDone) {
     <form class="form" id="epf">
       <div><label for="ep-name">Name</label><input id="ep-name" name="name" required maxlength="80" value="${esc(u.name)}" autocomplete="name"></div>
       <div class="two">
-        <div><label for="ep-d">District</label><input id="ep-d" name="district" required maxlength="60" value="${esc(u.district)}"></div>
-        <div><label for="ep-sd">Sub-District / Panchayat</label><input id="ep-sd" name="subDistrict" maxlength="80" value="${esc(u.subDistrict || '')}"></div>
+        <div><label for="ep-d">District</label><select id="ep-d" name="district" required></select></div>
+        <div><label for="ep-sd">Sub-District / Block</label><select id="ep-sd" name="subDistrict" disabled><option value="">Select district first</option></select></div>
       </div>
       <div><label for="ep-pl">Place / Locality</label><input id="ep-pl" name="place" maxlength="100" value="${esc(u.place || '')}" placeholder="Exact village, junction, or ward"></div>
       ${hasFarm ? `<div><label for="ep-farm">${u.role === 'vendor' ? 'Store / Nursery name' : 'Farm name'}</label><input id="ep-farm" name="farmName" maxlength="80" value="${esc(u.farmName || '')}"></div>
@@ -683,6 +2091,11 @@ function editProfileSheet(onDone) {
       <p class="muted small" style="margin:-.4rem 0 0">Farmers with 10+ years get a Veteran badge and can mentor.</p>
       <div><label for="ep-bio">About you</label><textarea id="ep-bio" name="bio" maxlength="400" style="min-height:80px" placeholder="What you grow or offer">${esc(u.bio || '')}</textarea></div>` : ''}
       <button class="btn block" type="submit">Save profile</button></form>`);
+  window.bindDistrictPair?.($('#ep-d'), $('#ep-sd'), {
+    initialDistrict: u.district || '',
+    initialSubDistrict: u.subDistrict || '',
+    extraDistricts: state.meta.districts || [],
+  });
   onSubmit($('#epf'), async (d) => {
     await api('/me/profile', { method: 'PATCH', body: d });
     await refreshUser();
@@ -766,16 +2179,140 @@ async function threadView(id) {
   }
 }
 
+// ---------------- Instagram-style 3-column profile grid ----------------
+async function renderProfileMediaGrid(host, { userId, tab = 'posts', isOwn = false } = {}) {
+  host.innerHTML = '<div class="muted small" style="padding:1.25rem;text-align:center">Loading…</div>';
+  if (tab === 'reels') {
+    const res = await api('/videos?' + new URLSearchParams({ author: userId, limit: '48' }));
+    const items = res.videos || [];
+    if (!items.length) {
+      host.innerHTML = `<div class="empty"><span class="big">${icon('reels')}</span>No Reels or videos yet.${isOwn ? '<button type="button" class="btn secondary small section" id="ig-empty-add">Add a Reel or Video</button>' : ''}</div>`;
+      host.querySelector('#ig-empty-add')?.addEventListener('click', () => composeSheet(() => renderProfileMediaGrid(host, { userId, tab, isOwn }), { defaultMode: 'youtube' }));
+      return;
+    }
+    host.innerHTML = `<div class="ig-grid">${items.map((v) => {
+      const thumb = v.videoUrl
+        ? `<video src="${esc(v.videoUrl)}" muted playsinline preload="metadata"></video>`
+        : `<img src="${esc(v.thumbnail || `https://img.youtube.com/vi/${v.videoId}/hqdefault.jpg`)}" alt="${esc(v.title)}" loading="lazy">`;
+      return `<a class="ig-tile is-reel" href="#/reels/${esc(v.videoId)}" aria-label="${esc(v.title)}">
+        ${thumb}
+        <span class="ig-badge">${icon('reels')}</span>
+        <span class="ig-overlay"><span>${icon('play')}${formatCountShort(v.views)}</span></span>
+      </a>`;
+    }).join('')}</div>`;
+    return;
+  }
+
+  if (tab === 'saved') {
+    if (!isOwn) { host.innerHTML = '<div class="empty">Saved items are private.</div>'; return; }
+    const [pRes, vRes] = await Promise.all([
+      api('/posts?saved=1&limit=30'),
+      api('/videos?saved=1&limit=48'),
+    ]);
+    const tiles = [
+      ...(vRes.videos || []).map((v) => ({
+        href: `#/reels/${esc(v.videoId)}`,
+        isReel: true,
+        label: v.title,
+        media: v.videoUrl
+          ? `<video src="${esc(v.videoUrl)}" muted playsinline preload="metadata"></video>`
+          : `<img src="${esc(v.thumbnail || `https://img.youtube.com/vi/${v.videoId}/hqdefault.jpg`)}" alt="${esc(v.title)}" loading="lazy">`,
+        stat: v.likes,
+      })),
+      ...(pRes.posts || []).map((p) => ({
+        href: `#/feeds/${esc(p.id)}`,
+        isReel: false,
+        label: p.text || 'Saved post',
+        media: p.photos?.[0]
+          ? `<img src="${esc(p.photos[0])}" alt="" loading="lazy">`
+          : `<div class="ig-text-tile">${esc((p.text || 'Saved post').slice(0, 90))}</div>`,
+        stat: p.likes,
+      })),
+    ];
+    host.innerHTML = tiles.length
+      ? `<div class="ig-grid">${tiles.map((t) => `<a class="ig-tile ${t.isReel ? 'is-reel' : ''}" href="${t.href}" aria-label="${esc(t.label)}">${t.media}${t.isReel ? `<span class="ig-badge">${icon('reels')}</span>` : ''}<span class="ig-overlay"><span>${icon('heart')}${formatCountShort(t.stat)}</span></span></a>`).join('')}</div>`
+      : `<div class="empty"><span class="big">${icon('bookmark')}</span>No saved posts or Reels yet.</div>`;
+    return;
+  }
+
+  // Default: Posts tab (3-column grid mixing photo/text posts + uploaded videos)
+  const [pRes, vRes] = await Promise.all([
+    api('/posts?' + new URLSearchParams({ author: userId, limit: '30' })),
+    api('/videos?' + new URLSearchParams({ author: userId, limit: '30' })),
+  ]);
+  const combined = [
+    ...(pRes.posts || []).map((p) => ({ at: p.createdAt, kind: 'post', p })),
+    ...(vRes.videos || []).map((v) => ({ at: v.createdAt, kind: 'video', v })),
+  ].sort((a, b) => b.at - a.at);
+
+  if (!combined.length) {
+    host.innerHTML = `<div class="empty"><span class="big">${icon('image')}</span>No posts yet.${isOwn ? '<button type="button" class="btn secondary small section" id="ig-empty-add">+ New Video / Post</button>' : ''}</div>`;
+    host.querySelector('#ig-empty-add')?.addEventListener('click', () => composeSheet(() => renderProfileMediaGrid(host, { userId, tab, isOwn }), { defaultMode: canPostFeed() ? 'post' : 'youtube' }));
+    return;
+  }
+  host.innerHTML = `<div class="ig-grid">${combined.map((item) => {
+    if (item.kind === 'video') {
+      const v = item.v;
+      const thumb = v.videoUrl
+        ? `<video src="${esc(v.videoUrl)}" muted playsinline preload="metadata"></video>`
+        : `<img src="${esc(v.thumbnail || `https://img.youtube.com/vi/${v.videoId}/hqdefault.jpg`)}" alt="${esc(v.title)}" loading="lazy">`;
+      return `<a class="ig-tile is-reel" href="#/reels/${esc(v.videoId)}" aria-label="${esc(v.title)}">${thumb}<span class="ig-badge">${icon('reels')}</span><span class="ig-overlay"><span>${icon('play')}${formatCountShort(v.views)}</span></span></a>`;
+    }
+    const p = item.p;
+    const media = p.photos?.[0]
+      ? `<img src="${esc(p.photos[0])}" alt="" loading="lazy">`
+      : `<div class="ig-text-tile">${esc((p.text || 'Update').slice(0, 90))}</div>`;
+    return `<a class="ig-tile" href="#/feeds/${esc(p.id)}" aria-label="${esc(p.text || 'Post')}">${media}<span class="ig-overlay"><span>${icon('heart')}${formatCountShort(p.likes)}</span></span></a>`;
+  }).join('')}</div>`;
+}
+
 // ---------------- views ----------------
 const communityViews = {
   async feeds(postId) {
     if (postId) return feedView(view, { postId });
-    view.innerHTML = `
-      <div class="page-head">
-        <div><h1>Feeds</h1><p class="muted small">Official Krishi Bhavan updates, farmer harvests, and seed posters.</p></div>
-      </div>
-      <div id="feed-host"></div>`;
+    view.innerHTML = `<div id="feed-host"></div>`;
     await feedView($('#feed-host'));
+  },
+
+  async reels(focusId) {
+    const res = await api('/videos?' + new URLSearchParams({
+      limit: '48',
+      ...prefsStore.queryParams(),
+      ...(state.user?.district && { boostDistrict: state.user.district }),
+    }));
+    const all = res.videos || [];
+    const shortsFirst = [
+      ...all.filter((v) => isShortVideo(v)),
+      ...all.filter((v) => !isShortVideo(v)),
+    ];
+    if (focusId) {
+      const idx = shortsFirst.findIndex((v) => v.videoId === focusId);
+      if (idx > 0) {
+        const [picked] = shortsFirst.splice(idx, 1);
+        shortsFirst.unshift(picked);
+      }
+    }
+    if (!shortsFirst.length) {
+      view.innerHTML = `<div class="empty card" style="margin:2rem auto;max-width:420px"><span class="big">${icon('reels')}</span>No Reels yet. Be the first to share a vertical farm video!<button type="button" class="btn small section" id="reel-add">${icon('plus')}Add Reel</button></div>`;
+      $('#reel-add')?.addEventListener('click', () => composeSheet(() => route(), { defaultMode: 'youtube' }));
+      return;
+    }
+    const videosMap = new Map(shortsFirst.map((v) => [v.videoId, v]));
+    view.innerHTML = `<div class="reels-shell">
+      <div class="reels-top-bar">
+        <span class="reels-title">${icon('reels')}Reels</span>
+        <button type="button" class="btn small" id="reel-create-btn">${icon('plus')}Post Reel</button>
+      </div>
+      <div class="reels-feed" id="reels-feed" aria-label="Reels vertical feed">
+        ${shortsFirst.map(reelSlideHtml).join('')}
+      </div>
+    </div>`;
+    const feedEl = $('#reels-feed');
+    const ctl = bindNativePlayers(feedEl, { threshold: 0.6, root: feedEl, videosMap });
+    ctl.observeAll();
+    const firstSlide = feedEl.querySelector('.reel-slide');
+    if (firstSlide) ctl.activateCard(firstSlide);
+    $('#reel-create-btn')?.addEventListener('click', () => composeSheet(() => route(), { defaultMode: 'youtube' }));
   },
 
   async community(tab = 'forum') {
@@ -795,7 +2332,7 @@ const communityViews = {
 
   async messages(id) {
     if (!state.user) return (location.hash = '#/login');
-    if (!['farmer', 'mentor'].includes(state.user.role)) { view.innerHTML = '<div class="empty card">Messages are for farmer and mentor accounts.</div>'; return; }
+    if (!['farmer', 'mentor', 'officer'].includes(state.user.role)) { view.innerHTML = '<div class="empty card">Messages are for farmer, mentor, and officer accounts.</div>'; return; }
     if (id) return threadView(id);
     const threads = await api('/threads');
     view.innerHTML = `<div class="page-head"><div><a class="btn secondary small" href="#/community">${icon('back')}Community</a><h1 class="section">Messages</h1>
@@ -817,11 +2354,12 @@ const communityViews = {
       ${p.crops.length ? `<div class="row tags">${cropChips(p.crops)}</div>` : ''}
       ${p.bio ? `<p class="prof-bio"${ml(p.bio)}>${esc(p.bio)}</p>` : ''}
       ${p.mentor ? `<div class="mentor-strip">${icon('mentor')}<span>Mentoring${p.mentor.topics.length ? `: <span${ml(p.mentor.topics.join())}>${esc(p.mentor.topics.join(', '))}</span>` : ''}</span></div>` : ''}
-      <div class="actions">${own ? `<button class="btn secondary small" id="editp">${icon('edit')}Edit profile</button>` : ''}
+      <div class="actions">${own ? `<button class="btn small" id="prof-new-vid">${icon('plus')}New Video / Post</button><button class="btn secondary small" id="editp">${icon('edit')}Edit profile</button>` : ''}
         ${!own && p.mentor && isFarmer() ? `<button class="btn small" id="reqm">${icon('mentor')}Request mentor</button>` : ''}</div></article>
-      <nav class="segmented section" id="ptabs">${[['posts', 'Posts', 'image'], ['produce', 'Listings', 'market'], ['seeds', 'Seeds', 'seed']].map(([k, l, ico]) => `<button data-t="${k}" class="${k === tab ? 'active' : ''}">${icon(ico)}${l}</button>`).join('')}</nav>
+      <nav class="ig-tabs section" id="ptabs">${[['posts', 'Posts', 'feed'], ['reels', 'Reels', 'reels'], ...(own ? [['saved', 'Saved', 'bookmark']] : []), ['produce', 'Listings', 'market'], ['seeds', 'Seeds', 'seed']].map(([k, l, ico]) => `<button data-t="${k}" class="${k === tab ? 'active' : ''}">${icon(ico)}${l}</button>`).join('')}</nav>
       <div id="ptab" class="section"></div>`;
     $('#editp')?.addEventListener('click', () => editProfileSheet(() => route()));
+    $('#prof-new-vid')?.addEventListener('click', () => composeSheet(() => show(), { defaultMode: canPostFeed() ? 'post' : 'youtube' }));
     $('#reqm')?.addEventListener('click', async () => {
       const m = (await api('/mentors')).find((x) => x.id === p.id);
       if (!m) return toast('This mentor is not taking mentees right now', true);
@@ -830,9 +2368,11 @@ const communityViews = {
     });
     const show = async () => {
       const c = $('#ptab');
-      if (tab === 'posts') await feedView(c, { author: p.id });
-      else if (tab === 'seeds') await seedsView(c, { owner: p.id });
-      else {
+      if (tab === 'posts' || tab === 'reels' || tab === 'saved') {
+        await renderProfileMediaGrid(c, { userId: p.id, tab, isOwn: own });
+      } else if (tab === 'seeds') {
+        await seedsView(c, { owner: p.id });
+      } else {
         const list = (await api(`/products?farmer=${p.id}`)).filter((x) => x.active && x.stock > 0);
         c.innerHTML = `<div class="grid">${list.length ? list.map(productCard).join('') : `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('market')}</span>No listings right now.</div>`}</div>`;
         c.querySelector('.grid').addEventListener('click', (e) => { const b = e.target.closest('[data-product]'); if (b) showProduct(b.dataset.product).catch((err) => toast(err.message, true)); });

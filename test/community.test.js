@@ -98,7 +98,10 @@ test('feed: posting, likes, comments, deletion rights, Malayalam search', async 
   const buyer = await reg({ role: 'consumer', name: 'Anu', email: 'b@x.in' });
   const officer = await reg({ role: 'officer', name: 'O', email: 'o@x.in', officerCode: 'CODE' });
 
-  assert.strictEqual((await call('/posts', { token: buyer, body: { text: 'hi' } })).status, 403);
+  assert.strictEqual((await call('/posts', { token: buyer, body: { type: 'official', text: 'hi' } })).status, 403);
+  const buyerPost = await call('/posts', { token: buyer, body: { text: 'Excited for local harvest!' } });
+  assert.strictEqual(buyerPost.status, 201);
+  await call(`/posts/${buyerPost.body.id}`, { token: buyer, method: 'DELETE' });
   assert.strictEqual((await call('/posts', { token: f, body: { type: 'ad', text: 'hi' } })).status, 400);
   assert.strictEqual((await call('/posts', { token: f, body: { text: '   ' } })).status, 400);
   const photo = (await upload(PNG, f)).body.url;

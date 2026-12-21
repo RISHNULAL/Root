@@ -28,6 +28,11 @@ const ICONS = {
   bookmark: '<path d="M6.5 4.5h11a1 1 0 0 1 1 1v15l-6.5-4-6.5 4v-15a1 1 0 0 1 1-1z"/>',
   share: '<circle cx="18" cy="5.5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/><path d="m8.2 10.8 7.6-4.1"/><path d="m8.2 13.2 7.6 4.1"/>',
   video: '<rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3z"/>',
+  reels: '<rect x="3.5" y="3.5" width="17" height="17" rx="4.5"/><path d="M3.5 9h17"/><path d="m8.5 3.5 2.5 5.5"/><path d="m14.5 3.5 2.5 5.5"/><path d="M10.2 12.2v5.4l4.8-2.7z" fill="currentColor" stroke="none"/>',
+  play: '<path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none"/>',
+  pause: '<rect x="7" y="5" width="3.5" height="14" rx="1" fill="currentColor" stroke="none"/><rect x="13.5" y="5" width="3.5" height="14" rx="1" fill="currentColor" stroke="none"/>',
+  volumeOn: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/>',
+  volumeOff: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16.5 9.5 5 5"/><path d="m21.5 9.5-5 5"/>',
   work: '<rect x="3.5" y="7" width="17" height="13" rx="2"/><path d="M8.5 7V5a1.5 1.5 0 0 1 1.5-1.5h4A1.5 1.5 0 0 1 15.5 5v2"/><path d="M3.5 12.5h17"/>',
   market: '<path d="M5.5 8h13l-1 12h-11z"/><path d="M9 8V7a3 3 0 0 1 6 0v1"/>',
   farm: '<path d="M12 21v-9"/><path d="M12 12C12 8 9.5 5.5 4.5 5.5 4.5 9.5 7 12 12 12z"/><path d="M12 14.5c0-3.5 2.4-6 7.5-6 0 3.9-2.6 6-7.5 6z"/>',
@@ -77,6 +82,12 @@ const ICONS = {
   seed: '<path d="M12 21.5c-4.2 0-7-3-7-7.2C5 8.8 12 2.5 12 2.5s7 6.3 7 11.8c0 4.2-2.8 7.2-7 7.2z"/><path d="M12 21.5V11"/><path d="m12 15 3-3"/>',
   calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17"/><path d="M8 3v4"/><path d="M16 3v4"/>',
   wallet: '<path d="M19 7.5V6a2 2 0 0 0-2-2H5.5a2 2 0 0 0 0 4H19a1.5 1.5 0 0 1 1.5 1.5V18a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V6"/><path d="M16.5 14h.01"/>',
+  bell: '<path d="M6.5 10a5.5 5.5 0 0 1 11 0c0 5 2 6.5 2 6.5H4.5s2-1.5 2-6.5"/><path d="M10 19.5a2.2 2.2 0 0 0 4 0"/>',
+  create: '<rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M12 8v8"/><path d="M8 12h8"/>',
+  code: '<path d="m8.5 8-4.5 4 4.5 4"/><path d="m15.5 8 4.5 4-4.5 4"/><path d="m13.2 5.5-2.4 13"/>',
+  switch: '<path d="M7 7h11l-3-3"/><path d="M17 17H6l3 3"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m3.5 6.5 8.5 6.5 8.5-6.5"/>',
+  crosshair: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2"/><path d="M12 2v3"/><path d="M12 19v3"/><path d="M2 12h3"/><path d="M19 12h3"/>',
 };
 
 const ML_RE = /[\u0D00-\u0D7F]/;
@@ -117,75 +128,26 @@ const STATUS = {
 const WORK_SKILLS = ['Harvesting', 'Planting', 'Land Prep', 'Spraying & Drone', 'Irrigation', 'General Farm Labor'];
 
 const state = {
-  token: localStorage.getItem('token'),
-  refreshToken: localStorage.getItem('root_refresh_token'),
-  expiresAt: Number(localStorage.getItem('root_expires_at')) || 0,
-  user: null,
-  admin: null,
-  unread: 0,
-  installEvent: null,
-  community: { unread: 0, pending: 0, attention: 0 },
-  cleanups: [],
-  meta: { categories: [], noticeTypes: [], districts: [], subDistricts: [], payments: { mode: 'wallet' }, supabase: null },
+  token: localStorage.getItem('token') || sessionStorage.getItem('token'), user: null, unread: 0, installEvent: null, community: { unread: 0, pending: 0, attention: 0 }, cleanups: [],
+  feedQuery: '', onFeedSearch: null,
+  meta: { categories: [], noticeTypes: [], districts: [], subDistricts: [], payments: { mode: 'wallet' } },
+  settings: { tagline: 'Farmer & Krishi Bhavan Network', bannerText: '', bannerActive: false, learnVideos: {}, featuredVideos: [] },
 };
+function applySettings() {
+  const tag = $('#brand-tagline');
+  if (tag && state.settings.tagline) tag.textContent = state.settings.tagline;
+  const banner = $('#app-banner');
+  if (banner) {
+    const show = Boolean(state.settings.bannerActive && state.settings.bannerText);
+    banner.hidden = !show;
+    if (show) banner.innerHTML = `${icon('update')}<span>${esc(state.settings.bannerText)}</span>`;
+  }
+}
 const online = () => state.meta.payments.mode === 'razorpay';
 const money = (n) => (online() ? '₹' : '₳') + ' ' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
 // ---------------- infrastructure ----------------
-let refreshingSession = null;
-async function tryRefreshSession() {
-  if (!state.refreshToken) return false;
-  if (refreshingSession) return refreshingSession;
-  refreshingSession = (async () => {
-    try {
-      const r = await fetch('/api/refresh', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken: state.refreshToken }),
-      });
-      if (!r.ok) return false;
-      const d = await r.json();
-      if (!d.token) return false;
-      persistSession(d);
-      return true;
-    } catch {
-      return false;
-    } finally {
-      refreshingSession = null;
-    }
-  })();
-  return refreshingSession;
-}
-
-function persistSession({ token, refreshToken, expiresAt, user, admin }) {
-  state.token = token;
-  localStorage.setItem('token', token);
-  localStorage.setItem('root_admin_token', token);
-  if (refreshToken !== undefined) {
-    state.refreshToken = refreshToken || null;
-    if (refreshToken) localStorage.setItem('root_refresh_token', refreshToken);
-    else localStorage.removeItem('root_refresh_token');
-  }
-  if (expiresAt !== undefined) {
-    state.expiresAt = Number(expiresAt) || 0;
-    if (expiresAt) localStorage.setItem('root_expires_at', String(expiresAt));
-    else localStorage.removeItem('root_expires_at');
-  }
-  if (user) {
-    state.user = user;
-    localStorage.setItem('user', JSON.stringify(user));
-  }
-  if (admin) {
-    state.admin = admin;
-    localStorage.setItem('root_admin_meta', JSON.stringify(admin));
-  }
-}
-
-async function api(path, { method = 'GET', body, _retried = false } = {}) {
-  // Proactively refresh if token expires within 60s
-  if (!_retried && state.refreshToken && state.expiresAt && state.expiresAt * 1000 - Date.now() < 60_000 && path !== '/refresh' && path !== '/login') {
-    await tryRefreshSession();
-  }
+async function api(path, { method = 'GET', body } = {}) {
   let res;
   try {
     res = await fetch('/api' + path, {
@@ -197,11 +159,7 @@ async function api(path, { method = 'GET', body, _retried = false } = {}) {
     throw new Error(navigator.onLine ? 'Could not reach the server' : 'You are offline');
   }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && !_retried && state.refreshToken && path !== '/login' && path !== '/refresh') {
-    const ok = await tryRefreshSession();
-    if (ok) return api(path, { method, body, _retried: true });
-  }
-  if (res.status === 401 && state.token && path !== '/login' && path !== '/refresh') logout(true);
+  if (res.status === 401 && state.token && path !== '/login') logout(false);
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
@@ -327,96 +285,172 @@ function loadScript(src) {
 }
 
 async function refreshUser() {
-  if (!state.token) { state.user = null; state.admin = null; return; }
+  if (!state.token) { state.user = null; return; }
   try {
-    const me = await api('/me');
-    state.user = me;
-    state.admin = me.admin || null;
-    localStorage.setItem('user', JSON.stringify(me));
-    if (me.admin) localStorage.setItem('root_admin_meta', JSON.stringify(me.admin));
+    state.user = await api('/me');
+    const store = localStorage.getItem('token') ? localStorage : sessionStorage;
+    store.setItem('user', JSON.stringify(state.user));
     state.unread = ['farmer', 'mentor', 'vendor'].includes(state.user.role) ? (await api('/notices')).unread : 0;
     await refreshCommunity();
   } catch {
-    if (!state.token) { state.user = null; state.admin = null; return; }
-    try { state.user = JSON.parse(localStorage.getItem('user')); } catch { state.user = null; }
+    try { state.user = state.token ? JSON.parse(localStorage.getItem('user')) : null; } catch { state.user = null; }
   }
 }
 
 async function refreshCommunity() {
-  if (!['farmer', 'mentor'].includes(state.user?.role)) { state.community = { unread: 0, pending: 0, attention: 0 }; return; }
+  if (!['farmer', 'mentor', 'officer'].includes(state.user?.role)) { state.community = { unread: 0, pending: 0, attention: 0 }; return; }
   try { state.community = await api('/community/summary'); } catch { /* keep last */ }
 }
 
 function logout(redirect = true) {
-  const tok = state.token;
-  if (tok) {
-    fetch('/api/logout', { method: 'POST', headers: { Authorization: `Bearer ${tok}` } }).catch(() => {});
-  }
   localStorage.removeItem('token');
-  localStorage.removeItem('root_admin_token');
-  localStorage.removeItem('root_refresh_token');
-  localStorage.removeItem('root_expires_at');
-  localStorage.removeItem('root_admin_meta');
   localStorage.removeItem('user');
-  state.token = null; state.refreshToken = null; state.expiresAt = 0; state.user = null; state.admin = null; state.unread = 0;
+  sessionStorage.removeItem('token');
+  sessionStorage.removeItem('user');
+  state.token = null; state.user = null; state.unread = 0;
+  if (redirect) location.hash = '#/feeds';
   renderChrome();
-  if (redirect) {
-    if (location.pathname !== '/login') history.replaceState(null, '', '/login');
-    location.hash = '#/login';
-    route();
-  }
 }
 
 // ---------------- chrome (sidebar on desktop + topbar & bottom tabs on mobile) ----------------
 function mobileNavItems() {
   const u = state.user;
   const items = [
-    ['feeds', 'feed', 'Feeds'],
+    ['feeds', 'feed', 'Home'],
+    ['reels', 'reels', 'Reels'],
     ['market', 'market', 'Market'],
     ['community', 'forum', 'Community', state.community.attention || 0],
+    u ? ['account', 'account', 'Profile'] : ['login', 'account', 'Sign in'],
   ];
-  if (['farmer', 'vendor'].includes(u?.role)) items.push(['hub', 'work', 'My Hub']);
-  else if (u?.role === 'officer') items.push(['inbox', 'office', 'Portal']);
-  else if (u?.role === 'consumer') items.push(['orders', 'orders', 'Orders']);
-  else items.push(['knowledge', 'knowledge', 'Learn']);
-  items.push(u ? ['account', 'account', 'Account'] : ['login', 'account', 'Sign in']);
   return items;
 }
 
 function desktopNavItems() {
   const u = state.user;
   const items = [
-    ['feeds', 'feed', 'Feeds'],
+    ['feeds', 'feed', 'Home / Feed'],
+    ['reels', 'reels', 'Reels'],
     ['market', 'market', 'Marketplace'],
-    ['community', 'forum', 'Community & Forum', state.community.attention || 0],
+    ['community', 'forum', 'Community', state.community.attention || 0],
     ['knowledge', 'knowledge', 'Learn Hub'],
-    ['hub', 'work', ['farmer', 'vendor'].includes(u?.role) ? 'Seller & Work Hub' : 'Work & Labor'],
+    ['__create', 'create', 'Create Post', 0, 'nav-create'],
   ];
-  if (u?.role === 'officer') items.push(['inbox', 'office', 'Krishi Bhavan Portal']);
-  else if (['farmer', 'mentor', 'vendor'].includes(u?.role)) items.push(['inbox', 'inbox', 'Krishi Bhavan Inbox', state.unread]);
+  if (u?.role === 'officer') items.push(['inbox', 'office', 'Krishi Bhavan Dashboard', state.unread]);
+  else if (['farmer', 'mentor', 'vendor'].includes(u?.role)) items.push(['inbox', 'bell', 'Notifications', state.unread]);
+  if (['farmer', 'vendor'].includes(u?.role)) items.push(['hub', 'work', 'Seller & Work Hub']);
   if (u?.role === 'consumer') items.push(['orders', 'orders', 'My Orders']);
-  items.push(['ledger', 'ledger', 'Blockchain Ledger']);
+  if (u?.role === 'developer') items.push(['developer', 'code', 'Developer Panel']);
+  items.push([u ? 'account' : 'login', 'account', u ? 'Profile / Switch Role' : 'Sign in / Join']);
   return items;
 }
 
-function renderChrome() {
-  const u = state.user;
-  document.body.classList.toggle('auth-only', !u);
-  const sidebar = document.querySelector('.sidebar');
-  const tabbar = $('#tabbar');
-  const topbar = document.querySelector('.topbar');
-  if (!u) {
-    if (sidebar) sidebar.style.display = 'none';
-    if (tabbar) { tabbar.innerHTML = ''; tabbar.style.display = 'none'; }
-    if (topbar) topbar.style.display = 'none';
-    return;
-  }
-  if (sidebar) sidebar.style.display = '';
-  if (tabbar) tabbar.style.display = '';
-  if (topbar) topbar.style.display = '';
+function openSwitchRoleModal() {
+  const demo = [
+    ['farmer@demo.in', 'Farmer', 'Ravi Menon · Thrissur / Chalakudy', 'farm'],
+    ['officer@demo.in', 'Krishi Bhavan Officer', 'Sreeja K · Publish stories & notices', 'office'],
+    ['vendor@demo.in', 'Seed / Agri Vendor', 'GreenRoots Agro · Seeds & rentals', 'seed'],
+    ['mentor@demo.in', 'Veteran Mentor', '1-on-1 guidance & forum Q&A', 'mentor'],
+    ['buyer@demo.in', 'Consumer / Buyer', 'Anu Thomas · Order & escrow flow', 'market'],
+    ['dev@demo.in', 'Developer / Admin', 'Control panel & live UI settings', 'code'],
+  ];
+  openModal(`<h2>Switch Role / Account</h2>
+    <p class="muted small">Sign in with any account below to test role-specific dashboards (demo password: <b>demo1234</b>).</p>
+    <div class="role-grid">
+      ${demo.map(([email, label, sub, ico]) => `
+        <button type="button" class="role-opt" data-demo-email="${email}">
+          <span class="mi">${icon(ico)}</span>
+          <span class="main"><b>${label}</b><span>${sub}</span></span>
+          ${icon('chevron')}
+        </button>`).join('')}
+    </div>
+    <div class="row section" style="gap:.5rem">
+      <a class="btn secondary small" style="flex:1" href="#/login" data-close>Custom Sign In</a>
+      <a class="btn secondary small" style="flex:1" href="#/register" data-close>Register Account</a>
+      ${state.user ? `<button type="button" class="btn danger small" id="modal-logout">Sign out</button>` : ''}
+    </div>`);
+  $('#modal-body').addEventListener('click', async (e) => {
+    const opt = e.target.closest('[data-demo-email]');
+    if (opt) {
+      opt.disabled = true;
+      try {
+        const res = await api('/login', { method: 'POST', body: { email: opt.dataset.demoEmail, password: 'demo1234' } });
+        closeModal();
+        await authDone(res);
+      } catch (err) {
+        opt.disabled = false;
+        toast(err.message === 'Wrong email or password' ? 'Demo account not seeded yet — run npm run seed or register it manually.' : err.message, true);
+      }
+      return;
+    }
+    if (e.target.closest('#modal-logout')) { closeModal(); logout(); }
+  });
+}
 
+async function renderRightRail(isFeed) {
+  const rail = $('#right-rail');
+  const ws = $('#workspace');
+  if (!rail || !ws) return;
+  ws.classList.toggle('feed-mode', isFeed);
+  document.body.classList.toggle('has-right-rail', isFeed);
+  if (!isFeed) { rail.hidden = true; rail.innerHTML = ''; return; }
+  rail.hidden = false;
+  const u = state.user;
+  const userCard = u
+    ? `<div class="rail-card">
+        <div class="rail-user">
+          ${avatar(u)}
+          <div class="rail-user-main">
+            <b${ml(u.name)}>${esc(u.name)}</b>
+            <span>${esc(ROLE_LABEL[u.role] || u.role)} · ${esc([u.subDistrict, u.district].filter(Boolean).join(', '))}</span>
+          </div>
+          <button type="button" class="rail-switch" id="rail-switch">Switch</button>
+        </div>
+      </div>`
+    : `<div class="rail-card">
+        <div class="rail-user">
+          <span class="mi">${icon('leaf')}</span>
+          <div class="rail-user-main"><b>Join root</b><span>Kerala Farmer &amp; Krishi Bhavan Network</span></div>
+        </div>
+        <div class="row" style="margin-top:.75rem;gap:.5rem">
+          <a class="btn small" style="flex:1" href="#/login">Sign in</a>
+          <button type="button" class="btn secondary small" id="rail-switch">Switch Role</button>
+        </div>
+      </div>`;
+  rail.innerHTML = `${userCard}
+    <div class="rail-card"><div class="rail-head"><span>Nearby Farmers &amp; Mentors</span><a href="#/community/directory">See all</a></div><div id="rail-people" class="rail-list"><span class="muted small">Loading…</span></div></div>
+    <div class="rail-foot">
+      <a href="#/ledger">Blockchain Ledger</a> · <a href="#/knowledge">Learn Hub</a> · <a href="#/hub/work">Work &amp; Labor</a><br>
+      © 2026 root · ${esc(state.settings.tagline || 'Farmer & Krishi Bhavan Network')}
+    </div>`;
+  $('#rail-switch')?.addEventListener('click', openSwitchRoleModal);
+  try {
+    const [mentors, dir] = await Promise.all([api('/mentors'), api('/directory' + (u?.district ? `?district=${encodeURIComponent(u.district)}` : ''))]);
+    const list = [];
+    const seen = new Set(u ? [u.id] : []);
+    for (const p of [...mentors, ...dir]) {
+      if (!p?.id || seen.has(p.id) || p.role === 'consumer' || p.role === 'developer') continue;
+      seen.add(p.id);
+      list.push(p);
+      if (list.length >= 5) break;
+    }
+    const host = $('#rail-people');
+    if (!host) return;
+    host.innerHTML = list.length ? list.map((p) => `
+      <a class="rail-person" href="${['farmer', 'mentor', 'vendor'].includes(p.role) ? `#/farmer/${esc(p.id)}` : '#/community/directory'}">
+        ${avatar(p, 'sm')}
+        <span class="main"><b${ml(p.name)}>${esc(p.name)}</b><span>${esc(ROLE_LABEL[p.role] || p.role)} · ${esc(p.subDistrict || p.district)}</span></span>
+        ${p.open ? '<span class="tag badge-expert">Mentor</span>' : ''}
+      </a>`).join('') : '<span class="muted small">No suggestions yet.</span>';
+  } catch {
+    const host = $('#rail-people');
+    if (host) host.innerHTML = '<span class="muted small">Connect to see nearby farmers.</span>';
+  }
+}
+
+function renderChrome() {
   const seg = location.hash.replace(/^#\/?/, '').split('/')[0] || 'feeds';
   const cur = { messages: 'community', farmer: 'community', farm: 'hub', work: 'hub', officer: 'inbox', register: 'login' }[seg] || seg;
+  applySettings();
 
   $('#tabbar').innerHTML = mobileNavItems().map(([k, ico, label, badge]) => {
     const on = cur === k;
@@ -425,6 +459,7 @@ function renderChrome() {
       ${badge ? `<span class="dot" aria-label="${badge} unread">${badge}</span>` : ''}</a>`;
   }).join('');
 
+  const u = state.user;
   const nb = $('#notif-btn'), nd = $('#notif-dot');
   if (nb && nd) {
     nb.href = ['farmer', 'mentor', 'vendor', 'officer'].includes(u?.role) ? '#/inbox' : '#/feeds';
@@ -433,24 +468,44 @@ function renderChrome() {
     if (count) nd.textContent = count > 9 ? '9+' : String(count);
   }
 
-  $('#sidebar-nav').innerHTML = desktopNavItems().map(([k, ico, label, badge]) => {
+  $('#sidebar-nav').innerHTML = desktopNavItems().map(([k, ico, label, badge, cls]) => {
+    if (k === '__create') {
+      return `<button type="button" class="${cls || ''}" id="side-create" title="${label}">${icon(ico)}<span>${label}</span></button>`;
+    }
     const on = cur === k;
-    return `<a href="#/${k}" class="${on ? 'active' : ''}" ${on ? 'aria-current="page"' : ''}>
+    return `<a href="#/${k}" class="${on ? 'active' : ''}" ${on ? 'aria-current="page"' : ''} title="${label}">
       ${icon(ico)}<span>${label}</span>${badge ? `<span class="count">${badge}</span>` : ''}</a>`;
   }).join('');
+  $('#side-create')?.addEventListener('click', () => composeSheet(() => {
+    if (['feeds', 'reels', 'account', 'farmer'].includes(cur)) route();
+  }));
 
   const sf = $('#sidebar-footer');
   if (u) {
     const roleName = ROLE_LABEL[u.role] || u.role;
-    sf.innerHTML = `<a class="user-pill" href="#/account">${avatar(u, 'sm')}
+    sf.innerHTML = `<a class="user-pill" href="#/account" title="${esc(u.name)}">${avatar(u, 'sm')}
       <span class="user-pill-info"><span class="user-pill-name"${ml(u.name)}>${esc(u.name)}</span>
         <span class="user-pill-meta">${esc(roleName)} · ${esc(u.district)}</span></span>${icon('chevron')}</a>
+      <button type="button" class="btn secondary small block" id="side-switch">${icon('switch')}<span>Switch Role</span></button>
       ${state.installEvent ? `<button class="btn secondary small block" id="side-install">${icon('install')}Install App</button>` : ''}`;
+    $('#side-switch')?.addEventListener('click', openSwitchRoleModal);
     $('#side-install')?.addEventListener('click', promptInstall);
   } else {
     sf.innerHTML = `<a class="btn small block" href="#/login">Sign in / Join root</a>
+      <button type="button" class="btn secondary small block" id="side-switch">${icon('switch')}<span>Switch Role</span></button>
       ${state.installEvent ? `<button class="btn secondary small block" id="side-install">${icon('install')}Install App</button>` : ''}`;
+    $('#side-switch')?.addEventListener('click', openSwitchRoleModal);
     $('#side-install')?.addEventListener('click', promptInstall);
+  }
+
+  const pill = $('#msg-pill');
+  if (pill) {
+    const showPill = u && ['farmer', 'mentor', 'officer'].includes(u.role) && seg !== 'messages';
+    pill.hidden = !showPill;
+    if (showPill) {
+      const cnt = state.community.attention || 0;
+      pill.innerHTML = `${icon('message')}<span>Messages</span>${cnt ? `<span class="count">${cnt}</span>` : ''}`;
+    }
   }
 }
 
@@ -508,173 +563,264 @@ const views = {
   },
 
   async login() {
-    if (state.user) {
-      if (state.admin?.isAdmin || state.user.role === 'admin') { location.href = '/admin/dashboard'; return; }
-      location.hash = '#/feeds';
-      return;
-    }
-    if (location.pathname !== '/login' && !location.hash.includes('reset-password')) {
-      history.replaceState(null, '', '/login');
-    }
-    view.innerHTML = `
-      <div class="auth">
-        <img src="/root-logo.png" alt="root" class="auth-logo">
+    if (state.user) return (location.hash = '#/account');
+    const savedEmail = localStorage.getItem('rememberEmail') || '';
+    view.innerHTML = authShellHtml('login', `
+      <div class="auth-head">
         <h1>Welcome back</h1>
-        <p class="muted" style="text-align:center">Sign in to Root — Farmer &amp; Krishi Bhavan Network</p>
-        <form class="form card section" id="f" novalidate>
-          <div id="login-err" class="auth-error" role="alert" hidden></div>
-          <div>
-            <label for="email">Email</label>
-            <input id="email" name="email" type="email" required autocomplete="email" inputmode="email" placeholder="you@example.com">
+        <p>Sign in to access local Krishi Bhavan stories, nearby farmers, and the marketplace.</p>
+      </div>
+      <div id="auth-alert" class="auth-alert" role="alert" hidden></div>
+      <form class="form" id="f" novalidate>
+        <div class="field" data-field="email">
+          <label for="email">Email address</label>
+          <div class="field-wrap">
+            <span class="fi">${icon('mail')}</span>
+            <input id="email" name="email" type="email" value="${esc(savedEmail)}" required autocomplete="email" inputmode="email" placeholder="you@example.com">
           </div>
-          <div>
-            <label for="pw">Password</label>
-            <div class="pw-wrap">
-              <input id="pw" name="password" type="password" required autocomplete="current-password" placeholder="Enter your password">
-              <button type="button" class="pw-toggle" id="pw-toggle" aria-label="Show password">${icon('show')}</button>
+          <span class="field-err" data-err="email"></span>
+        </div>
+        <div class="field" data-field="password">
+          <label for="pw">Password</label>
+          <div class="field-wrap">
+            <span class="fi">${icon('lock')}</span>
+            <input id="pw" name="password" class="has-toggle" type="password" required autocomplete="current-password" placeholder="Enter your password">
+            <button type="button" class="pw-toggle" data-pw-toggle="pw" aria-label="Show password">${icon('show')}</button>
+          </div>
+          <span class="field-err" data-err="password"></span>
+        </div>
+        <details class="auth-loc-details" id="login-loc">
+          <summary>${icon('pin')}Set or update your District &amp; Sub-District <span class="muted small">(optional)</span></summary>
+          <div class="form" style="gap:.65rem">
+            <div class="loc-bar">
+              <span class="muted small">Used only if your profile has no saved location.</span>
+              <button type="button" class="loc-btn" id="login-use-loc">${icon('crosshair')}Use My Location</button>
+            </div>
+            <div class="two">
+              <div class="field"><label for="login-district">District</label><div class="field-wrap"><span class="fi">${icon('pin')}</span><select id="login-district" name="district"></select></div></div>
+              <div class="field"><label for="login-sub">Sub-District / Block</label><div class="field-wrap"><span class="fi">${icon('office')}</span><select id="login-sub" name="subDistrict" disabled><option value="">Select district first</option></select></div></div>
             </div>
           </div>
-          <button class="btn block" id="login-btn" type="submit">Sign in</button>
-        </form>
-        <p class="muted" style="text-align:center"><a href="#/forgot-password">Forgot password?</a></p>
-        <p class="muted" style="text-align:center">New to root? <a href="#/register">Create an account</a></p>
-      </div>`;
-
-    const pwInput = $('#pw');
-    const pwToggle = $('#pw-toggle');
-    pwToggle.addEventListener('click', () => {
-      const showing = pwInput.type === 'text';
-      pwInput.type = showing ? 'password' : 'text';
-      pwToggle.innerHTML = icon(showing ? 'show' : 'hide');
-      pwToggle.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
-    });
+        </details>
+        <div class="auth-row">
+          <label class="check"><input type="checkbox" name="remember" checked> Remember me</label>
+          <button type="button" class="auth-forgot" id="forgot-btn">Forgot password?</button>
+        </div>
+        <button class="btn block" type="submit" id="auth-submit"><span class="btn-lbl">Sign in</span></button>
+      </form>
+      ${demoAccountsCardHtml()}
+    `);
+    bindPasswordToggles(view);
+    const dSel = $('#login-district'), sSel = $('#login-sub');
+    window.bindDistrictPair(dSel, sSel, { extraDistricts: state.meta.districts || [] });
+    bindGeoButton($('#login-use-loc'), dSel, sSel, (msg, kind) => showAuthAlert(msg, kind));
+    $('#forgot-btn').addEventListener('click', () => openForgotPasswordModal($('#email').value.trim()));
+    bindDemoQuickButtons(view, (msg, kind) => showAuthAlert(msg, kind));
 
     const form = $('#f');
-    const errBox = $('#login-err');
-    const submitBtn = $('#login-btn');
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      errBox.hidden = true;
-      errBox.textContent = '';
+      clearAuthErrors(form);
       const d = formData(form);
-      const email = String(d.email || '').trim().toLowerCase();
-      const password = String(d.password || '');
-      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-        errBox.textContent = 'Please enter a valid email address.';
-        errBox.hidden = false;
-        return;
+      let ok = true;
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test((d.email || '').trim())) {
+        setFieldError('email', 'Enter a valid email address');
+        ok = false;
       }
-      if (!password) {
-        errBox.textContent = 'Please enter your password.';
-        errBox.hidden = false;
-        return;
+      if (!d.password) {
+        setFieldError('password', 'Enter your password');
+        ok = false;
       }
-      submitBtn.disabled = true;
-      submitBtn.textContent = 'Signing in…';
+      if (!ok) return;
+      setAuthBusy(true, 'Signing in…');
       try {
-        const res = await api('/login', { method: 'POST', body: { email, password } });
-        await authDone(res);
+        const res = await api('/login', {
+          method: 'POST',
+          body: {
+            email: d.email.trim(),
+            password: d.password,
+            ...(d.district && { district: d.district }),
+            ...(d.subDistrict && { subDistrict: d.subDistrict }),
+          },
+        });
+        if (d.remember) localStorage.setItem('rememberEmail', d.email.trim());
+        else localStorage.removeItem('rememberEmail');
+        showAuthAlert(`Welcome back, ${res.user.name}! Redirecting…`, 'success');
+        await authDone(res, { remember: Boolean(d.remember) });
       } catch (err) {
-        errBox.textContent = err.message || 'Sign in failed. Please try again.';
-        errBox.hidden = false;
-        submitBtn.disabled = false;
-        submitBtn.textContent = 'Sign in';
+        showAuthAlert(err.message, 'error');
+        setAuthBusy(false, 'Sign in');
       }
-    });
-  },
-
-  async 'forgot-password'() {
-    view.innerHTML = `
-      <div class="auth">
-        <img src="/root-logo.png" alt="root" class="auth-logo">
-        <h1>Reset password</h1><p class="muted">Enter your email and we will send you a password reset link.</p>
-        <form class="form card section" id="f">
-          <div><label for="email">Email</label><input id="email" name="email" type="email" required autocomplete="email" inputmode="email"></div>
-          <button class="btn block" type="submit">Send reset link</button>
-        </form>
-        <p class="muted" style="text-align:center"><a href="#/login">Back to sign in</a></p>
-      </div>`;
-    onSubmit($('#f'), async (d) => {
-      await api('/forgot-password', {
-        method: 'POST',
-        body: { email: d.email, redirectTo: `${location.origin}/#/reset-password` },
-      });
-      toast('Reset link sent! Check your email.');
-      location.hash = '#/login';
-    });
-  },
-
-  async 'reset-password'() {
-    const hashParams = new URLSearchParams(location.hash.split('?')[1] || location.hash.replace(/^#\/reset-password#?/, ''));
-    const accessToken = hashParams.get('access_token') || '';
-    const refreshToken = hashParams.get('refresh_token') || '';
-    view.innerHTML = `
-      <div class="auth">
-        <img src="/root-logo.png" alt="root" class="auth-logo">
-        <h1>Set new password</h1><p class="muted">Enter your new password below.</p>
-        <form class="form card section" id="f">
-          <div><label for="pw">New Password</label><input id="pw" name="password" type="password" minlength="6" required autocomplete="new-password"></div>
-          <button class="btn block" type="submit">Update password</button>
-        </form>
-      </div>`;
-    onSubmit($('#f'), async (d) => {
-      await fetch('/api/reset-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
-        body: JSON.stringify({ password: d.password, refreshToken }),
-      }).then(async (r) => {
-        const j = await r.json();
-        if (!r.ok) throw new Error(j.error || 'Failed to update password');
-      });
-      toast('Password updated! Please sign in.');
-      location.hash = '#/login';
     });
   },
 
   async register() {
-    view.innerHTML = `
-      <div class="auth">
-        <img src="/root-logo.png" alt="root" class="auth-logo">
-        <h1>Join root</h1><p class="muted small">Choose your role in the Farmer &amp; Krishi Bhavan Network.</p>
-        <form class="form card section" id="f">
-          <div><label>I am a</label>
-            <div class="chips" id="roles" style="margin:0;flex-wrap:wrap;overflow:visible">
-              <button type="button" data-role="farmer" class="active">${icon('farm')}Farmer</button>
-              <button type="button" data-role="consumer">${icon('market')}Buyer</button>
-              <button type="button" data-role="vendor">${icon('seed')}Seed / Agri Vendor</button>
-              <button type="button" data-role="mentor">${icon('mentor')}Mentor / Expert</button>
-              <button type="button" data-role="officer">${icon('office')}Krishi Bhavan</button>
-            </div><input type="hidden" name="role" id="role" value="farmer"></div>
-          <div><label for="name">Full name</label><input id="name" name="name" required autocomplete="name"></div>
+    if (state.user) return (location.hash = '#/account');
+    const roleHints = {
+      farmer: 'District and Sub-District are required so local Krishi Bhavan stories and Nearby Farmers Discovery match your area.',
+      consumer: 'Choose your district to discover fresh local produce, heirloom seeds, and nearby farm deliveries.',
+      officer: 'Your selected District & Sub-District define your assigned Krishi Bhavan office and local outreach scope.',
+      mentor: 'Share your district and expertise so beginner farmers in your region can connect with you.',
+      vendor: 'List your district & store location so farmers nearby find your seeds, tools, and rental equipment.',
+      developer: 'Developer access unlocks live system status, blockchain integrity checks, and UI settings.',
+    };
+    view.innerHTML = authShellHtml('register', `
+      <div class="auth-head">
+        <h1>Create your root account</h1>
+        <p>Join Kerala’s farmer, marketplace, and Krishi Bhavan network.</p>
+      </div>
+      <div id="auth-alert" class="auth-alert" role="alert" hidden></div>
+      <form class="form" id="f" novalidate>
+        <div class="field">
+          <label>I am joining as</label>
+          <div class="auth-roles" id="roles" role="radiogroup" aria-label="Account role">
+            <button type="button" data-role="farmer" class="active">${icon('farm')}<span>Farmer</span></button>
+            <button type="button" data-role="consumer">${icon('market')}<span>Buyer</span></button>
+            <button type="button" data-role="officer">${icon('office')}<span>Krishi Bhavan Officer</span></button>
+            <button type="button" data-role="mentor">${icon('mentor')}<span>Mentor / Expert</span></button>
+            <button type="button" data-role="vendor">${icon('seed')}<span>Seed &amp; Equip Seller</span></button>
+            <button type="button" data-role="developer">${icon('code')}<span>Developer</span></button>
+          </div>
+          <input type="hidden" name="role" id="role" value="farmer">
+        </div>
+        <div class="role-hint" id="role-hint">${icon('shield')}<span>${roleHints.farmer}</span></div>
+        <div class="field" data-field="name">
+          <label for="name">Full name</label>
+          <div class="field-wrap">
+            <span class="fi">${icon('account')}</span>
+            <input id="name" name="name" required maxlength="80" autocomplete="name" placeholder="e.g. Ravi Menon">
+          </div>
+          <span class="field-err" data-err="name"></span>
+        </div>
+        <div class="loc-bar">
+          <span class="muted small" id="loc-heading" style="font-weight:700">Farm Location (Kerala)</span>
+          <button type="button" class="loc-btn" id="reg-use-loc">${icon('crosshair')}Use My Location</button>
+        </div>
+        <div class="two">
+          <div class="field" data-field="district">
+            <label for="district">District <span aria-hidden="true">*</span></label>
+            <div class="field-wrap">
+              <span class="fi">${icon('pin')}</span>
+              <select id="district" name="district" required></select>
+            </div>
+            <span class="field-err" data-err="district"></span>
+          </div>
+          <div class="field" data-field="subDistrict">
+            <label for="subDistrict"><span id="sub-lbl">Sub-District / Block</span> <span id="sub-req">*</span></label>
+            <div class="field-wrap">
+              <span class="fi">${icon('office')}</span>
+              <select id="subDistrict" name="subDistrict" disabled><option value="">Select district first</option></select>
+            </div>
+            <span class="field-err" data-err="subDistrict"></span>
+          </div>
+        </div>
+        <div class="field">
+          <label for="place">Exact Place / Panchayat / Ward <span class="muted">(optional)</span></label>
+          <div class="field-wrap">
+            <span class="fi">${icon('pin')}</span>
+            <input id="place" name="place" maxlength="100" placeholder="e.g. Athirappilly Rd, Ward 4">
+          </div>
+        </div>
+        <div id="farm-row" class="form" style="gap:.8rem">
+          <div class="field">
+            <label for="farmName" id="farm-lbl">Farm name <span class="muted">(optional)</span></label>
+            <div class="field-wrap"><span class="fi">${icon('leaf')}</span><input id="farmName" name="farmName" maxlength="80" placeholder="e.g. Menon Organic Farm"></div>
+          </div>
           <div class="two">
-            <div><label for="district">District</label><input id="district" name="district" required placeholder="e.g. Thrissur" autocomplete="address-level2"></div>
-            <div><label for="subDistrict">Sub-District / Panchayat</label><input id="subDistrict" name="subDistrict" placeholder="e.g. Chalakudy"></div>
+            <div class="field">
+              <label for="years">Years experience</label>
+              <div class="field-wrap"><span class="fi">${icon('award')}</span><input id="years" name="yearsFarming" type="number" inputmode="numeric" min="0" max="80" step="1" placeholder="e.g. 12"></div>
+            </div>
+            <div class="field">
+              <label for="crops" id="crops-lbl">Primary crops <span class="muted">(optional)</span></label>
+              <div class="field-wrap"><span class="fi">${icon('seed')}</span><input id="crops" name="crops" placeholder="Paddy, banana, pepper"></div>
+            </div>
           </div>
-          <div><label for="place">Exact Farm / Store Place <span class="muted">(for nearby discovery)</span></label><input id="place" name="place" placeholder="e.g. Athirappilly Rd, Ward 4"></div>
-          <div id="farm-row" class="form">
-            <div><label for="farmName" id="farm-lbl">Farm name <span class="muted">(optional)</span></label><input id="farmName" name="farmName"></div>
-            <div class="two"><div><label for="years">Years experience</label><input id="years" name="yearsFarming" type="number" inputmode="numeric" min="0" max="80" step="1" placeholder="e.g. 12"></div>
-            <div><label for="crops" id="crops-lbl">Crop types</label><input id="crops" name="crops" placeholder="Paddy, banana, pepper"></div></div>
+        </div>
+        <div class="field" id="code-row" data-field="officerCode" hidden>
+          <label for="officerCode">Krishi Bhavan Officer code *</label>
+          <div class="field-wrap"><span class="fi">${icon('key')}</span><input id="officerCode" name="officerCode" placeholder="Ask your department admin"></div>
+          <span class="field-err" data-err="officerCode"></span>
+        </div>
+        <div class="field" id="dev-code-row" data-field="developerCode" hidden>
+          <label for="developerCode">Developer access code *</label>
+          <div class="field-wrap"><span class="fi">${icon('code')}</span><input id="developerCode" name="developerCode" placeholder="e.g. ROOT-DEV"></div>
+          <span class="field-err" data-err="developerCode"></span>
+        </div>
+        <div class="field" data-field="email">
+          <label for="email">Email address</label>
+          <div class="field-wrap">
+            <span class="fi">${icon('mail')}</span>
+            <input id="email" name="email" type="email" required autocomplete="email" inputmode="email" placeholder="you@example.com">
           </div>
-          <div id="code-row" hidden><label for="officerCode">Krishi Bhavan Officer code</label><input id="officerCode" name="officerCode" placeholder="Ask your department admin"></div>
-          <div><label for="email">Email</label><input id="email" name="email" type="email" required autocomplete="email" inputmode="email"></div>
-          <div><label for="pw">Password</label><input id="pw" name="password" type="password" minlength="6" required autocomplete="new-password"></div>
-          <button class="btn block" type="submit">Create account</button>
-          ${online() ? '' : '<p class="small muted">Buyers get a ₳ 1,000 demo wallet credit to test escrow checkout.</p>'}
-        </form>
-        <p class="muted" style="text-align:center">Already registered? <a href="#/login">Sign in</a></p>
-      </div>`;
+          <span class="field-err" data-err="email"></span>
+        </div>
+        <div class="field" data-field="password">
+          <label for="pw">Password <span class="muted">(min. 6 characters)</span></label>
+          <div class="field-wrap">
+            <span class="fi">${icon('lock')}</span>
+            <input id="pw" name="password" class="has-toggle" type="password" minlength="6" required autocomplete="new-password" placeholder="Create a strong password">
+            <button type="button" class="pw-toggle" data-pw-toggle="pw" aria-label="Show password">${icon('show')}</button>
+          </div>
+          <span class="field-err" data-err="password"></span>
+        </div>
+        <button class="btn block" type="submit" id="auth-submit"><span class="btn-lbl">Create account</span></button>
+        ${online() ? '' : '<p class="small muted" style="margin:0;text-align:center">Buyers receive ₳ 1,000 demo wallet credit to test escrow checkout.</p>'}
+      </form>
+      ${demoAccountsCardHtml()}
+    `);
+    bindPasswordToggles(view);
+    const dSel = $('#district'), sSel = $('#subDistrict');
+    window.bindDistrictPair(dSel, sSel, { extraDistricts: state.meta.districts || [] });
+    bindGeoButton($('#reg-use-loc'), dSel, sSel, (msg, kind) => showAuthAlert(msg, kind));
+    bindDemoQuickButtons(view, (msg, kind) => showAuthAlert(msg, kind));
+
     $('#roles').addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b) return;
       const r = b.dataset.role;
       $('#role').value = r;
       [...$('#roles').children].forEach((x) => x.classList.toggle('active', x === b));
+      $('#role-hint').querySelector('span').textContent = roleHints[r] || '';
       $('#farm-row').hidden = !['farmer', 'vendor', 'mentor'].includes(r);
       $('#code-row').hidden = r !== 'officer';
+      $('#dev-code-row').hidden = r !== 'developer';
+      const needsSub = ['farmer', 'officer'].includes(r);
+      $('#sub-req').textContent = needsSub ? '*' : '(optional)';
+      $('#sub-lbl').textContent = r === 'officer' ? 'Assigned Block / Taluk' : 'Sub-District / Block';
+      $('#loc-heading').textContent = r === 'officer' ? 'Assigned Krishi Bhavan Scope (Kerala)' : r === 'vendor' ? 'Store / Nursery Location (Kerala)' : 'Location (Kerala)';
       $('#farm-lbl').innerHTML = (r === 'vendor' ? 'Store / Nursery name' : r === 'mentor' ? 'Organization / Farm' : 'Farm name') + ' <span class="muted">(optional)</span>';
-      $('#crops-lbl').textContent = r === 'vendor' ? 'Seeds / Equipment sold' : r === 'mentor' ? 'Areas of expertise' : 'Crop types';
+      $('#crops-lbl').innerHTML = (r === 'vendor' ? 'Seeds / Equipment sold' : r === 'mentor' ? 'Areas of expertise' : 'Primary crops') + ' <span class="muted">(optional)</span>';
     });
-    onSubmit($('#f'), async (d) => authDone(await api('/register', { method: 'POST', body: d })));
+
+    const form = $('#f');
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearAuthErrors(form);
+      const d = formData(form);
+      const r = d.role || 'farmer';
+      let ok = true;
+      if (!d.name || d.name.trim().length < 2) { setFieldError('name', 'Enter your full name'); ok = false; }
+      if (!d.district) { setFieldError('district', 'Select your district'); ok = false; }
+      if (['farmer', 'officer'].includes(r) && !d.subDistrict) {
+        setFieldError('subDistrict', r === 'officer' ? 'Select your assigned block / sub-district' : 'Select your sub-district / block');
+        ok = false;
+      }
+      if (r === 'officer' && !d.officerCode?.trim()) { setFieldError('officerCode', 'Enter your Krishi Bhavan officer code'); ok = false; }
+      if (r === 'developer' && !d.developerCode?.trim()) { setFieldError('developerCode', 'Enter the developer access code'); ok = false; }
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test((d.email || '').trim())) { setFieldError('email', 'Enter a valid email address'); ok = false; }
+      if (!d.password || d.password.length < 6) { setFieldError('password', 'Password must be at least 6 characters'); ok = false; }
+      if (!ok) { showAuthAlert('Please check the highlighted fields.', 'error'); return; }
+      setAuthBusy(true, 'Creating account…');
+      try {
+        const res = await api('/register', { method: 'POST', body: { ...d, name: d.name.trim(), email: d.email.trim() } });
+        localStorage.setItem('rememberEmail', d.email.trim());
+        showAuthAlert(`Account created! Welcome to root, ${res.user.name}.`, 'success');
+        await authDone(res, { remember: true });
+      } catch (err) {
+        showAuthAlert(err.message, 'error');
+        setAuthBusy(false, 'Create account');
+      }
+    });
   },
 
   async account() {
@@ -684,16 +830,44 @@ const views = {
     const showBal = ['farmer', 'vendor'].includes(u.role) || (u.role === 'consumer' && !online());
     view.innerHTML = `
       <div class="card profile"><div class="avatar" aria-hidden="true"${ml(u.name)}>${esc(initial(u.name))}</div>
-        <div><h2 style="margin:0"${ml(u.name)}>${esc(u.name)}${u.veteran ? ` ${veteranBadge(u)}` : ''}</h2>
+        <div style="flex:1;min-width:0"><h2 style="margin:0"${ml(u.name)}>${esc(u.name)}${u.veteran ? ` ${veteranBadge(u)}` : ''}</h2>
           <div class="muted small">${esc(roleLabel)} · ${esc([u.place, u.subDistrict, u.district].filter(Boolean).join(', '))}</div>
-          <div class="muted small">${esc(u.email)}</div></div></div>
+          <div class="muted small">${esc(u.email)}</div>
+          ${u.crops?.length ? `<div class="row tags">${cropChips(u.crops)}</div>` : ''}</div>
+        <div class="row" style="gap:.4rem">
+          <button type="button" class="btn small" id="acct-new-vid">${icon('plus')}New Video / Post</button>
+          <button type="button" class="btn secondary small" id="switch-btn">${icon('switch')}Switch</button>
+        </div></div>
+      <div class="card section" id="acct-media-card">
+        <nav class="ig-tabs" id="acct-ig-tabs" aria-label="Your content">
+          <button type="button" data-gt="posts" class="active">${icon('feed')}Posts</button>
+          <button type="button" data-gt="reels">${icon('reels')}Reels</button>
+          <button type="button" data-gt="saved">${icon('bookmark')}Saved</button>
+        </nav>
+        <div id="acct-ig-grid" class="ig-grid-host"></div>
+      </div>
+      <div class="card section" id="interests-card">
+        <div class="row spread" style="margin-bottom:.45rem">
+          <div><h3 style="margin:0">Interested Fields</h3><p class="muted small" style="margin:.1rem 0 0">Personalizes your <b>For You</b> video &amp; feed recommendations.</p></div>
+          <span class="tag">${(u.interests || []).length} selected</span>
+        </div>
+        <div class="chips interest-chips" id="interest-chips" style="margin:0;padding:0;flex-wrap:wrap">
+          ${(state.meta.interestFields?.length ? state.meta.interestFields : INTEREST_FIELDS).map((f) => {
+            const on = (u.interests || []).some((x) => x.toLowerCase() === f.toLowerCase());
+            return `<button type="button" data-int="${esc(f)}" class="${on ? 'active' : ''}">${esc(f)}</button>`;
+          }).join('')}
+        </div>
+      </div>
       ${showBal ? `<div class="card section balance"><div class="mi">${icon('wallet')}</div><div><div class="muted small">${u.role === 'consumer' ? 'Demo wallet balance' : 'Earnings released from escrow'}</div>
         <div class="price" style="font-size:1.6rem">${money(u.balance)}</div></div></div>` : ''}
       <div class="card flush section menu">
-        ${['farmer', 'mentor', 'vendor'].includes(u.role) ? `<a href="#/farmer/${u.id}"><span class="mi">${icon('account')}</span><span>Public profile</span>${icon('chevron', 'chev')}</a>` : ''}
-        ${['farmer', 'mentor'].includes(u.role) ? `<a href="#/messages"><span class="mi">${icon('message')}</span><span>Messages</span>${state.community.attention ? `<span class="count">${state.community.attention}</span>` : ''}${icon('chevron', 'chev')}</a>` : ''}
+        ${['farmer', 'mentor', 'vendor'].includes(u.role) ? `<a href="#/farmer/${u.id}"><span class="mi">${icon('account')}</span><span>Public profile &amp; saved posts</span>${icon('chevron', 'chev')}</a>` : ''}
+        ${['farmer', 'mentor', 'officer'].includes(u.role) ? `<a href="#/messages"><span class="mi">${icon('message')}</span><span>Messages</span>${state.community.attention ? `<span class="count">${state.community.attention}</span>` : ''}${icon('chevron', 'chev')}</a>` : ''}
+        ${u.role === 'consumer' ? `<a href="#/orders"><span class="mi">${icon('orders')}</span><span>My Orders &amp; Escrow Status</span>${icon('chevron', 'chev')}</a>` : ''}
         ${['farmer', 'vendor'].includes(u.role) ? `<a href="#/hub"><span class="mi">${icon('work')}</span><span>Seller &amp; Work Hub</span>${icon('chevron', 'chev')}</a>` : ''}
-        ${u.role === 'officer' ? `<a href="#/inbox"><span class="mi">${icon('office')}</span><span>Krishi Bhavan Portal</span>${icon('chevron', 'chev')}</a>` : ''}
+        ${u.role === 'officer' ? `<a href="#/inbox"><span class="mi">${icon('office')}</span><span>Krishi Bhavan Dashboard</span>${icon('chevron', 'chev')}</a>` : ''}
+        ${u.role === 'developer' ? `<a href="#/developer"><span class="mi">${icon('code')}</span><span>Developer Control Panel</span>${icon('chevron', 'chev')}</a>` : ''}
+        <a href="#/community/directory"><span class="mi">${icon('users')}</span><span>Nearby farmers directory</span>${icon('chevron', 'chev')}</a>
         <button id="profile-btn"><span class="mi">${icon('edit')}</span><span>Edit profile &amp; location</span>${icon('chevron', 'chev')}</button>
         <button id="wallet-btn"><span class="mi">${icon('key')}</span><span>Blockchain wallet</span>${icon('chevron', 'chev')}</button>
         <a href="#/ledger"><span class="mi">${icon('ledger')}</span><span>Ledger explorer</span>${icon('chevron', 'chev')}</a>
@@ -702,6 +876,38 @@ const views = {
         <button id="logout-btn" class="danger"><span class="mi">${icon('logout')}</span><span>Sign out</span>${icon('chevron', 'chev')}</button>
       </div>`;
     $('#logout-btn').addEventListener('click', () => logout());
+    $('#switch-btn').addEventListener('click', openSwitchRoleModal);
+    let acctTab = 'posts';
+    const renderAcctGrid = async () => {
+      const host = $('#acct-ig-grid');
+      if (host) await renderProfileMediaGrid(host, { userId: u.id, tab: acctTab, isOwn: true });
+    };
+    $('#acct-ig-tabs')?.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-gt]'); if (!b) return;
+      acctTab = b.dataset.gt;
+      [...b.parentElement.children].forEach((x) => x.classList.toggle('active', x === b));
+      renderAcctGrid().catch((err) => toast(err.message, true));
+    });
+    $('#acct-new-vid')?.addEventListener('click', () => composeSheet(() => {
+      renderAcctGrid().catch(() => {});
+    }, { defaultMode: canPostFeed() ? 'post' : 'youtube' }));
+    renderAcctGrid().catch(() => {});
+    $('#interest-chips')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-int]'); if (!btn) return;
+      const topic = btn.dataset.int;
+      const cur = new Set(u.interests || []);
+      if (cur.has(topic)) cur.delete(topic); else cur.add(topic);
+      const next = [...cur];
+      btn.classList.toggle('active', cur.has(topic));
+      prefsStore.setInterests(next);
+      try {
+        const res = await api('/me/interests', { method: 'PUT', body: { interests: next } });
+        u.interests = res.interests;
+        state.user.interests = res.interests;
+        $('#interests-card .tag').textContent = `${res.interests.length} selected`;
+        toast('Interests saved for your feed');
+      } catch (err) { toast(err.message, true); }
+    });
     $('#profile-btn').addEventListener('click', () => editProfileSheet(() => route()));
     $('#install-btn')?.addEventListener('click', promptInstall);
     $('#wallet-btn').addEventListener('click', () => openModal(`
@@ -796,16 +1002,18 @@ const views = {
     if (state.user.role === 'consumer') return (location.hash = '#/feeds');
     const officer = state.user.role === 'officer';
     let filter = '';
-    const curTab = officer && tab === 'directory' ? 'directory' : 'notices';
+    const curTab = officer && ['directory', 'videos'].includes(tab) ? tab : 'notices';
 
     view.innerHTML = `
-      <div class="page-head"><div><h1>${officer ? 'Krishi Bhavan Official Portal' : 'Krishi Bhavan Inbox'}</h1>
-        <p class="muted small">${officer ? `Dashboard, member directory &amp; official notices for ${esc(state.user.district)}.` : `Official updates from Krishi Bhavan, ${esc(state.user.district)}.`}</p></div>
-        ${officer ? `<button class="btn fab" id="compose">${icon('edit')}Publish notice / poster</button>` : ''}</div>
+      <div class="page-head"><div><h1>${officer ? 'Krishi Bhavan Dashboard' : 'Notifications &amp; Inbox'}</h1>
+        <p class="muted small">${officer ? `Publish official Stories, view outreach stats &amp; manage members for ${esc(state.user.district)}.` : `Official updates from Krishi Bhavan, ${esc(state.user.district)}.`}</p></div>
+        ${officer ? `<button class="btn fab" id="compose">${icon('plus')}Publish Story / Notice</button>` : ''}</div>
       <div id="officer-stats"></div>
+      <div id="officer-stories" class="section"></div>
       ${officer ? `<nav class="segmented section" aria-label="Portal tabs">
-        <a href="#/inbox/notices" class="${curTab === 'notices' ? 'active' : ''}">${icon('inbox')}Published Notices</a>
+        <a href="#/inbox/notices" class="${curTab === 'notices' ? 'active' : ''}">${icon('inbox')}Stories &amp; Notices</a>
         <a href="#/inbox/directory" class="${curTab === 'directory' ? 'active' : ''}">${icon('users')}Member Directory</a>
+        <a href="#/inbox/videos" class="${curTab === 'videos' ? 'active' : ''}">${icon('video')}Featured Videos</a>
       </nav>` : ''}
       <div id="inbox-body" class="section"></div>`;
 
@@ -816,9 +1024,22 @@ const views = {
         el.innerHTML = `<div class="stats">
           <div class="card stat"><div class="k">Registered farmers</div><div class="v">${s.farmers}</div></div>
           <div class="card stat"><div class="k">Active listings</div><div class="v">${s.activeListings}</div></div>
-          <div class="card stat"><div class="k">Notices / Alerts</div><div class="v">${s.notices} (${s.alerts} alert${s.alerts === 1 ? '' : 's'})</div></div>
-          <div class="card stat"><div class="k">Vendors &amp; Mentors</div><div class="v">${s.vendors + s.mentors}</div></div>
+          <div class="card stat"><div class="k">Notices &amp; alerts</div><div class="v">${s.notices} (${s.alerts} alert${s.alerts === 1 ? '' : 's'})</div></div>
+          <div class="card stat"><div class="k">Unread outreach</div><div class="v">${s.unreadOutreach ?? 0}</div></div>
         </div>`;
+      }).catch(() => {});
+      api('/stories').then((list) => {
+        const sh = $('#officer-stories');
+        if (!sh || !list.length) return;
+        const formatted = list.map((n) => ({
+          ...n, kind: 'notice', shortLabel: storyShortLabel(n), org: n.office || 'Krishi Bhavan',
+          kicker: NOTICE_LABEL[n.type]?.[0] || 'Update', highlight: n.title, linkLabel: 'Open Official Link',
+        }));
+        sh.innerHTML = storiesBarHtml(formatted, { canAdd: false });
+        sh.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-story-idx]');
+          if (btn) openStoryViewer(formatted, Number(btn.dataset.storyIdx));
+        });
       }).catch(() => {});
     }
 
@@ -851,6 +1072,12 @@ const views = {
     if (curTab === 'directory') {
       bindCompose(() => route());
       await directoryView(body);
+      return;
+    }
+
+    if (curTab === 'videos') {
+      bindCompose(() => route());
+      renderFeaturedVideosManager(body);
       return;
     }
 
@@ -894,27 +1121,84 @@ const views = {
   async knowledge(id) {
     if (id) {
       const a = await api(`/knowledge/${encodeURIComponent(id)}`);
+      trackInteraction('guide', { id: a.id, category: a.subtype || a.crop, tags: a.tags || [] });
       view.innerHTML = `<a href="#/knowledge" class="btn secondary small">${icon('back')}Learn Hub</a>
         <article class="card section article">
           <div class="row"><span class="tag ${a.type === 'seed' ? 'amber' : 'blue'}">${a.type === 'seed' ? 'Seed variety' : 'Planting method'}</span>
             ${a.subtype ? `<span class="tag">${esc(a.subtype)}</span>` : ''}<span class="muted small">${esc(a.crop)}</span></div>
           <h1 style="margin-top:.5rem">${esc(a.title)}</h1><p class="muted">${esc(a.summary)}</p>
           ${a.videoUrl ? (navigator.onLine
-            ? `<div class="video-box"><iframe src="${esc(a.videoUrl)}" title="${esc(a.videoTitle || a.title)}" loading="lazy" allowfullscreen></iframe></div>`
+            ? youtubeCard(a.youtubeUrl || a.videoUrl, a.videoTitle || a.title)
             : `<div class="banner slim">${icon('video')}<span>Video tutorial (${esc(a.videoTitle || a.title)}) requires an internet connection. Step-by-step guide below works offline.</span></div>`) : ''}
           ${a.steps?.length ? `<h3>Step-by-step guide</h3><ol class="steps-list">${a.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
           <h3>Detailed notes</h3>
           <ul>${a.body.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>
           <p class="small muted">Varieties and practices vary by region and season. Confirm with your local Krishi Bhavan before buying seed or inputs.</p>
         </article>`;
+      bindYouTubePlayers(view);
       return;
     }
     let type = '';
-    view.innerHTML = `<h1>Learn Hub</h1>
-      <p class="muted small">High-yield, hybrid &amp; native seed varieties, and modern planting methods (cached offline once opened).</p>
+    let vPage = 1, vCat = '', vLang = '', vQ = '', vHasMore = false;
+    view.innerHTML = `<div class="page-head"><div><h1>Learn Hub</h1>
+      <p class="muted small">Agriculture video library (500–1,000+ ready), high-yield &amp; native seed varieties, and offline-capable planting guides.</p></div>
+      <button type="button" class="btn small" id="lh-add-vid">${icon('plus')}Add YouTube Video</button></div>
+      <section class="featured-videos section" aria-label="Agriculture Video Library">
+        <div class="fv-head">
+          <div><h2>Agriculture Video Library</h2><p class="muted small" id="lv-meta" style="margin:.1rem 0 0">Loading videos…</p></div>
+          <div class="row" style="gap:.4rem">
+            <select id="lv-lang" aria-label="Video language" style="min-height:36px;padding:.25rem .65rem;font-size:.84rem;width:auto;background:var(--card);border:1px solid var(--line)">
+              <option value="">All languages</option><option value="ml">Malayalam</option><option value="en">English</option>
+            </select>
+          </div>
+        </div>
+        <div class="search" style="margin-bottom:.65rem">${icon('search')}<input id="lv-q" type="search" placeholder="Search video titles, channels, topics…" aria-label="Search videos"></div>
+        <div class="chips" id="lv-cats" style="margin:0 0 .75rem;padding:0;flex-wrap:wrap">
+          <button data-vc="" class="active">All</button>
+          ${(state.meta.interestFields?.length ? state.meta.interestFields : INTEREST_FIELDS).map((c) => `<button data-vc="${esc(c)}">${esc(c)}</button>`).join('')}
+        </div>
+        <div class="fv-grid" id="lv-grid"></div>
+        <div class="more-wrap" id="lv-more"></div>
+      </section>
+      <h2 class="section">Seed Varieties &amp; Planting Guides</h2>
       <div class="section search">${icon('search')}<input id="kq" type="search" placeholder="Search rice, SRI, drip, IPM, native seeds…" aria-label="Search articles"></div>
       <div class="chips" id="ktabs"><button data-t="" class="active">All</button><button data-t="seed">${icon('seed')}Seed Varieties</button><button data-t="technique">${icon('sliders')}Planting Methods</button></div>
       <div id="klist" class="list two-col section"></div>`;
+    const lvGrid = $('#lv-grid'), lvMore = $('#lv-more'), lvMeta = $('#lv-meta');
+    bindYouTubePlayers(view.querySelector('.featured-videos'));
+    const loadVideos = async (reset = false) => {
+      if (reset) { vPage = 1; lvGrid.innerHTML = ''; }
+      const qs = new URLSearchParams({
+        page: String(vPage), limit: '12',
+        ...(vCat && { category: vCat }),
+        ...(vLang && { language: vLang }),
+        ...(vQ && { q: vQ }),
+        ...(!vCat && !vQ && prefsStore.queryParams()),
+      });
+      const res = await api('/videos?' + qs);
+      const shown = lvGrid.querySelectorAll('.fv-card').length + res.videos.length;
+      lvMeta.textContent = res.total ? `Showing ${Math.min(shown, res.total)} of ${res.total} video${res.total === 1 ? '' : 's'}${res.personalized && res.topInterest ? ` · For You: ${res.topInterest}` : ''}` : 'No videos match yet.';
+      lvGrid.insertAdjacentHTML('beforeend', res.videos.length ? res.videos.map(videoLibraryCard).join('') : (reset ? `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('video')}</span>No videos match your filter.</div>` : ''));
+      vHasMore = res.hasMore;
+      lvMore.innerHTML = vHasMore ? `<button type="button" class="btn secondary small" id="lv-more-btn">Load more videos (${Math.max(0, res.total - shown)} left)</button>` : '';
+    };
+    let lvTimer;
+    $('#lv-q').addEventListener('input', (e) => { clearTimeout(lvTimer); lvTimer = setTimeout(() => { vQ = e.target.value.trim(); if (vQ) trackInteraction('search', { q: vQ }); loadVideos(true); }, 250); });
+    $('#lv-lang').addEventListener('change', (e) => { vLang = e.target.value; loadVideos(true); });
+    $('#lv-cats').addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      vCat = b.dataset.vc;
+      [...$('#lv-cats').children].forEach((x) => x.classList.toggle('active', x === b));
+      loadVideos(true);
+    });
+    lvMore.addEventListener('click', (e) => { if (e.target.closest('#lv-more-btn')) { vPage++; loadVideos(false); } });
+    if ('IntersectionObserver' in window) {
+      const vio = new IntersectionObserver((es) => { if (es[0].isIntersecting && vHasMore) { vPage++; loadVideos(false); } }, { rootMargin: '300px' });
+      vio.observe(lvMore);
+      state.cleanups.push(() => vio.disconnect());
+    }
+    $('#lh-add-vid').addEventListener('click', () => addVideoLibrarySheet(() => loadVideos(true)));
+    loadVideos(true).catch(() => {});
     const load = async () => {
       const list = await api('/knowledge?' + new URLSearchParams({ q: $('#kq').value, type }));
       $('#klist').innerHTML = list.length ? list.map((k) => `
@@ -949,9 +1233,126 @@ const views = {
           ${b.transactions.map((t) => `<div class="tx"><span class="tag">${esc(t.type.replace(/_/g, ' ').toLowerCase())}</span> ${txSummary(t)}</div>`).join('')}
         </div>`).join('')}</div>`;
   },
+
+  async developer() {
+    if (!state.user || state.user.role !== 'developer') {
+      view.innerHTML = `<div class="card empty section">
+        <span class="big">${icon('code')}</span>
+        <h2>Developer Control Panel</h2>
+        <p class="muted small" style="max-width:380px">Sign in with a Developer / Admin account to inspect live system health, blockchain integrity, and edit UI settings.</p>
+        <div class="row section" style="gap:.5rem">
+          <button type="button" class="btn small" id="dev-switch">${icon('switch')}Switch to Developer Role</button>
+          <a class="btn secondary small" href="#/register">Register Developer</a>
+        </div>
+      </div>`;
+      $('#dev-switch')?.addEventListener('click', openSwitchRoleModal);
+      return;
+    }
+    const st = await api('/developer/status');
+    const learnMap = st.settings.learnVideos || {};
+    view.innerHTML = `
+      <div class="page-head">
+        <div><h1>Developer Control Panel</h1><p class="muted small">Live app config, API health, blockchain verification, and featured UI settings.</p></div>
+        <div class="row" style="gap:.4rem">
+          <a class="btn secondary small" href="#/ledger">${icon('ledger')}Ledger Explorer</a>
+          <a class="btn secondary small" href="#/knowledge">${icon('knowledge')}Learn Hub</a>
+        </div>
+      </div>
+      <div class="stats">
+        <div class="card stat"><div class="k">Payment Mode</div><div class="v">${st.payments.mode === 'razorpay' ? (st.payments.testMode ? 'Razorpay Test' : 'Razorpay Live') : 'Demo Wallet'}</div></div>
+        <div class="card stat"><div class="k">API Health</div><div class="v ok">${icon('check')}Healthy</div></div>
+        <div class="card stat"><div class="k">Chain Integrity</div><div class="v ${st.chain.valid ? 'ok' : 'bad'}">${st.chain.valid ? icon('check') + 'Valid' : icon('x') + 'Broken'}</div></div>
+        <div class="card stat"><div class="k">Block Height</div><div class="v">#${st.chain.height}</div></div>
+      </div>
+      <div class="dev-grid section">
+        <div class="card">
+          <h2>System &amp; Seed Stats</h2>
+          <p class="muted small">Node ${esc(st.nodeVersion)} · Uptime ${st.uptimeSec}s · Difficulty ${st.chain.difficulty}</p>
+          <div class="stats" style="grid-template-columns:repeat(3,1fr);margin-top:.7rem">
+            <div class="card stat" style="padding:.65rem"><div class="k">Users</div><div class="v">${st.counts.users}</div></div>
+            <div class="card stat" style="padding:.65rem"><div class="k">Farmers</div><div class="v">${st.counts.farmers}</div></div>
+            <div class="card stat" style="padding:.65rem"><div class="k">Officers</div><div class="v">${st.counts.officers}</div></div>
+            <div class="card stat" style="padding:.65rem"><div class="k">Listings</div><div class="v">${st.counts.activeListings}/${st.counts.products}</div></div>
+            <div class="card stat" style="padding:.65rem"><div class="k">Orders</div><div class="v">${st.counts.orders}</div></div>
+            <div class="card stat" style="padding:.65rem"><div class="k">Posts</div><div class="v">${st.counts.posts}</div></div>
+            <div class="card stat" style="padding:.65rem"><div class="k">Stories</div><div class="v">${st.counts.notices}</div></div>
+            <div class="card stat" style="padding:.65rem"><div class="k">Forum</div><div class="v">${st.counts.topics}</div></div>
+            <div class="card stat" style="padding:.65rem"><div class="k">Seeds/Work</div><div class="v">${st.counts.seeds + st.counts.workers}</div></div>
+            <div class="card stat" style="padding:.65rem;grid-column:1/-1"><div class="k">YouTube Video Library</div><div class="v">${st.counts.videos ?? 0} videos</div></div>
+          </div>
+          ${st.chain.reason ? `<p class="bad small section">${esc(st.chain.reason)}</p>` : ''}
+        </div>
+        <div class="card">
+          <h2>Featured UI Settings</h2>
+          <form class="form" id="dev-settings-form">
+            <div><label for="ds-tag">App tagline</label><input id="ds-tag" name="tagline" required maxlength="120" value="${esc(st.settings.tagline)}"></div>
+            <div><label for="ds-ban">Featured announcement banner</label><input id="ds-ban" name="bannerText" maxlength="240" value="${esc(st.settings.bannerText)}" placeholder="e.g. Kharif paddy seed subsidy open until Dec 31"></div>
+            <label class="check"><input type="checkbox" name="bannerActive" ${st.settings.bannerActive ? 'checked' : ''}> Show announcement banner at top of app</label>
+            <h3 style="margin:.4rem 0 0">Learn Hub YouTube Links</h3>
+            <p class="muted small" style="margin:-.4rem 0 0">Override or add YouTube tutorial URLs (watch, youtu.be, or shorts).</p>
+            ${st.articles.map((a) => `
+              <div>
+                <label for="lv-${esc(a.id)}">${esc(a.title)} <span class="muted">(${esc(a.crop)})</span></label>
+                <input id="lv-${esc(a.id)}" name="lv_${esc(a.id)}" type="url" value="${esc(learnMap[a.id] || '')}" placeholder="${esc(a.defaultVideoUrl || 'https://www.youtube.com/watch?v=...')}">
+              </div>`).join('')}
+            <button class="btn block" type="submit">${icon('check')}Save UI Settings</button>
+          </form>
+        </div>
+      </div>
+      <div id="dev-fvid-host" class="section"></div>`;
+    renderFeaturedVideosManager($('#dev-fvid-host'));
+    onSubmit($('#dev-settings-form'), async (d) => {
+      const learnVideos = {};
+      for (const a of st.articles) {
+        const val = (d[`lv_${a.id}`] || '').trim();
+        if (val) learnVideos[a.id] = val;
+      }
+      const saved = await api('/developer/settings', {
+        method: 'PUT',
+        body: { tagline: d.tagline, bannerText: d.bannerText, bannerActive: Boolean(d.bannerActive), learnVideos },
+      });
+      state.settings = saved;
+      applySettings();
+      toast('Settings saved & applied');
+    });
+  },
 };
 
 // ---------------- components ----------------
+function renderFeaturedVideosManager(container) {
+  if (!container) return;
+  const list = state.settings.featuredVideos || [];
+  container.innerHTML = `<div class="card">
+    <div class="row spread" style="margin-bottom:.65rem">
+      <div><h2 style="margin:0">Featured Agriculture Videos</h2><p class="muted small" style="margin:.15rem 0 0">Stored in src/store.js and displayed on Home / Feed &amp; Learn Hub.</p></div>
+      <button type="button" class="btn small" id="mgr-add-vid">${icon('plus')}Add YouTube Video</button>
+    </div>
+    <div class="list">${list.length ? list.map((v) => `
+      <div class="card item" style="padding:.7rem .85rem">
+        <div class="row spread" style="flex-wrap:nowrap;gap:.75rem">
+          <div style="min-width:0;flex:1">
+            <div class="row" style="gap:.35rem"><span class="tag">${esc(v.topic || 'Agriculture')}</span>${v.channel ? `<span class="muted small">${esc(v.channel)}</span>` : ''}</div>
+            <b style="display:block;margin-top:.2rem">${esc(v.title)}</b>
+            <a class="small muted" href="${esc(v.youtubeUrl)}" target="_blank" rel="noopener noreferrer">${esc(v.youtubeUrl)}</a>
+          </div>
+          <button type="button" class="btn danger small" data-del-fvid="${esc(v.id)}">${icon('trash')}Remove</button>
+        </div>
+      </div>`).join('') : '<p class="muted small">No featured videos yet.</p>'}
+    </div>
+  </div>`;
+  container.querySelector('#mgr-add-vid')?.addEventListener('click', () => addFeaturedVideoSheet(() => renderFeaturedVideosManager(container)));
+  container.addEventListener('click', async (e) => {
+    const del = e.target.closest('[data-del-fvid]');
+    if (!del || !confirm('Remove this featured video?')) return;
+    try {
+      const r = await api(`/featured-videos/${encodeURIComponent(del.dataset.delFvid)}`, { method: 'DELETE' });
+      state.settings.featuredVideos = r.featuredVideos;
+      toast('Removed');
+      renderFeaturedVideosManager(container);
+    } catch (err) { toast(err.message, true); }
+  });
+}
+
 async function workDirectoryView(container) {
   let district = '', subDistrict = '', skillType = '';
   const ds = state.meta.districts || [];
@@ -1065,6 +1466,7 @@ async function showProduct(id) {
       <span class="muted small">${p.stock} ${esc(p.unit)} available</span></div>
     <div class="row" style="gap:.35rem"><span class="tag grey">${esc(p.category)}</span>${p.isSeedSeller ? '<span class="tag badge-expert">Seed Sellers Corner</span>' : ''}${harvestTag(p.harvestDate)}${p.organic ? '<span class="tag">Organic</span>' : ''}${sold ? `<span class="tag grey">${sold} delivered</span>` : ''}</div>
     ${p.description ? `<p class="section">${esc(p.description)}</p>` : ''}
+    ${p.youtubeUrl ? `<div class="section">${youtubeCard(p.youtubeUrl, p.name)}</div>` : ''}
     ${listing ? `<details class="section"><summary class="small">${icon('ledger')}<b>Verified on blockchain</b> · block #${listing.block}</summary>
       <div class="small muted" style="margin-top:.4rem">Listed by seller wallet <span class="mono">${esc(short(listing.from, 18))}</span>. Signature verified. ${trace.length} ledger event(s). <a href="#/ledger" data-close>View ledger</a></div></details>` : ''}
     ${buyer ? `<form class="form section" id="of">
@@ -1077,6 +1479,7 @@ async function showProduct(id) {
         ${online() ? '' : `<div class="muted small">Wallet balance: ${money(state.user.balance)}</div>`}
       </form>`
       : state.user ? '' : '<a href="#/login" class="btn block section" data-close>Sign in as Buyer to order</a>'}`);
+  bindYouTubePlayers($('#modal-body'));
   const f = $('#of');
   if (!f) return;
   f.quantity.addEventListener('input', () => ($('#tot').textContent = money((Number(f.quantity.value) || 0) * p.price)));
@@ -1151,6 +1554,7 @@ function productForm(p = {}) {
     <div class="two"><div><label>Price (${online() ? '₹' : '₳'} per unit)</label><input name="price" type="number" inputmode="decimal" min="0.01" step="0.01" required value="${p.price ?? ''}"></div>
       <div><label>Stock / Units available</label><input name="stock" type="number" inputmode="decimal" min="0" step="any" required value="${p.stock ?? ''}"></div></div>
     ${harvestInput(p.harvestDate || '')}
+    <div><label for="prod-yt">YouTube Demo Video URL <span class="muted">(optional)</span></label><input id="prod-yt" name="youtubeUrl" type="url" inputmode="url" value="${esc(p.youtubeUrl || '')}" placeholder="https://www.youtube.com/watch?v=..."></div>
     ${edit ? '' : `<div><label>Description <span class="muted">(optional)</span></label><textarea name="description" maxlength="600" style="min-height:70px"></textarea></div>
     ${pickerHtml(4, 'Add photos')}
     <label class="check"><input type="checkbox" name="organic"> Organic / Certified heirloom</label>`}
@@ -1179,18 +1583,169 @@ function requireRole(...roles) {
   return true;
 }
 
-async function authDone(res) {
-  persistSession(res);
+function authShellHtml(activeTab, bodyHtml) {
+  return `<div class="auth-shell"><div class="auth-split">
+    <aside class="auth-brand" aria-label="About root">
+      <div>
+        <img src="/root-logo.png" alt="root" class="auth-logo">
+        <h2>root</h2>
+        <p class="auth-tag">FARMER &amp; KRISHI BHAVAN NETWORK</p>
+        <p class="auth-desc section">Official district advisories, direct farm-to-buyer escrow, and Kerala’s agricultural community in one trusted place.</p>
+      </div>
+      <div class="auth-highlights">
+        <div class="auth-hl">${icon('office')}<div><b>Verified Krishi Bhavan Alerts</b><span>District subsidies, weather notices &amp; free camps</span></div></div>
+        <div class="auth-hl">${icon('shield')}<div><b>Escrow-Protected Marketplace</b><span>Transparent blockchain provenance &amp; safe payouts</span></div></div>
+        <div class="auth-hl">${icon('users')}<div><b>Local Crop &amp; Mentor Network</b><span>Connect with farmers &amp; experts across 14 districts</span></div></div>
+      </div>
+    </aside>
+    <div class="auth-card">
+      <nav class="auth-tabs" aria-label="Authentication mode">
+        <a href="#/login" class="${activeTab === 'login' ? 'active' : ''}" ${activeTab === 'login' ? 'aria-current="page"' : ''}>Login</a>
+        <a href="#/register" class="${activeTab === 'register' ? 'active' : ''}" ${activeTab === 'register' ? 'aria-current="page"' : ''}>Sign Up</a>
+      </nav>
+      ${bodyHtml}
+    </div>
+  </div></div>`;
+}
+
+function demoAccountsCardHtml() {
+  const accounts = [
+    ['farmer@demo.in', 'Farmer', 'Thrissur · Chalakudy'],
+    ['officer@demo.in', 'Krishi Bhavan Officer', 'Code: KRISHI-DEMO'],
+    ['buyer@demo.in', 'Buyer', 'Ernakulam'],
+    ['vendor@demo.in', 'Seed & Equip Seller', 'Thrissur'],
+    ['mentor@demo.in', 'Mentor / Expert', 'Wayanad'],
+    ['dev@demo.in', 'Developer', 'Code: ROOT-DEV'],
+  ];
+  return `<details class="auth-demo">
+    <summary><span>${icon('key')} Demo Accounts <span class="muted small">(password: demo1234)</span></span>${icon('chevron')}</summary>
+    <div class="auth-demo-body">
+      <p class="muted small" style="margin:0">Tap any role to sign in instantly for testing:</p>
+      <div class="demo-mini-grid">
+        ${accounts.map(([email, label, sub]) => `<button type="button" class="demo-chip" data-quick-demo="${email}"><b>${label}</b><span>${sub}</span></button>`).join('')}
+      </div>
+    </div>
+  </details>`;
+}
+
+function bindDemoQuickButtons(root, alertFn) {
+  root.querySelectorAll('[data-quick-demo]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      alertFn('Signing into demo account…', 'info');
+      try {
+        const res = await api('/login', { method: 'POST', body: { email: btn.dataset.quickDemo, password: 'demo1234' } });
+        await authDone(res, { remember: true });
+      } catch (err) {
+        btn.disabled = false;
+        alertFn(err.message === 'Wrong email or password' ? 'Demo account not seeded yet — run npm run seed or register it manually.' : err.message, 'error');
+      }
+    });
+  });
+}
+
+function bindPasswordToggles(root) {
+  root.querySelectorAll('[data-pw-toggle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = root.querySelector('#' + btn.dataset.pwToggle);
+      if (!input) return;
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.innerHTML = icon(show ? 'hide' : 'show');
+      btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+    });
+  });
+}
+
+function bindGeoButton(btn, dSel, sSel, alertFn) {
+  if (!btn || !window.detectKeralaLocation) return;
+  btn.addEventListener('click', async () => {
+    const orig = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `${icon('clock')}Locating…`;
+    try {
+      const loc = await window.detectKeralaLocation();
+      if (loc.district) {
+        dSel.value = loc.district;
+        window.populateSubDistricts(sSel, loc.district, { selected: loc.subDistrict || '' });
+        alertFn(
+          loc.subDistrict
+            ? `Location detected: ${loc.subDistrict}, ${loc.district}.`
+            : `Nearest district selected: ${loc.district}. Please confirm your sub-district.`,
+          'success'
+        );
+      }
+    } catch (err) {
+      alertFn(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = orig;
+    }
+  });
+}
+
+function showAuthAlert(msg, kind = 'error') {
+  const el = $('#auth-alert');
+  if (!el) return;
+  el.hidden = false;
+  el.className = `auth-alert ${kind}`;
+  el.innerHTML = `${icon(kind === 'success' ? 'check' : kind === 'info' ? 'shield' : 'alert')}<span>${esc(msg)}</span>`;
+}
+function clearAuthErrors(form) {
+  const al = $('#auth-alert');
+  if (al) al.hidden = true;
+  form.querySelectorAll('.field.invalid').forEach((f) => f.classList.remove('invalid'));
+  form.querySelectorAll('[data-err]').forEach((e) => (e.textContent = ''));
+}
+function setFieldError(name, msg) {
+  const field = document.querySelector(`.field[data-field="${name}"]`);
+  const err = document.querySelector(`[data-err="${name}"]`);
+  if (field) field.classList.add('invalid');
+  if (err) err.textContent = msg;
+}
+function setAuthBusy(busy, label) {
+  const btn = $('#auth-submit');
+  if (!btn) return;
+  btn.disabled = busy;
+  btn.innerHTML = busy ? `<span class="btn-spin" aria-hidden="true"></span><span>${esc(label)}</span>` : `<span class="btn-lbl">${esc(label)}</span>`;
+}
+
+function openForgotPasswordModal(prefill = '') {
+  openModal(`<h2>Reset your password</h2>
+    <p class="muted small">Enter the email registered with your <b>root</b> account. Password reset via OTP/email is coming soon — for now, contact your local Krishi Bhavan coordinator or platform admin to verify and reset access.</p>
+    <div id="fp-msg" class="auth-alert info" hidden></div>
+    <form class="form section" id="fp-form">
+      <div class="field">
+        <label for="fp-email">Registered email</label>
+        <div class="field-wrap"><span class="fi">${icon('mail')}</span><input id="fp-email" name="email" type="email" required value="${esc(prefill)}" placeholder="you@example.com"></div>
+      </div>
+      <button class="btn block" type="submit">Request reset guidance</button>
+    </form>`);
+  $('#fp-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const em = $('#fp-email').value.trim();
+    const msg = $('#fp-msg');
+    msg.hidden = false;
+    msg.className = 'auth-alert success';
+    msg.innerHTML = `${icon('check')}<span>Reset request noted for <b>${esc(em)}</b>. Please reach out to your Krishi Bhavan office or admin (demo password is <b>demo1234</b>).</span>`;
+  });
+}
+
+async function authDone({ token, user }, { remember = true } = {}) {
+  state.token = token;
+  if (remember) {
+    localStorage.setItem('token', token);
+    sessionStorage.removeItem('token');
+    if (user) localStorage.setItem('user', JSON.stringify(user));
+  } else {
+    sessionStorage.setItem('token', token);
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+  }
   await refreshUser();
   try { state.meta = await api('/meta'); } catch {}
-  const admin = res.admin || state.admin;
   toast(`Welcome, ${state.user.name}`);
-  if (admin?.isAdmin || state.user?.role === 'admin') {
-    location.href = '/admin/dashboard';
-    return;
-  }
-  history.replaceState(null, '', '/');
-  location.hash = { farmer: '#/feeds', consumer: '#/market', officer: '#/inbox', vendor: '#/hub', mentor: '#/community' }[state.user.role] || '#/feeds';
+  location.hash = { farmer: '#/feeds', consumer: '#/market', officer: '#/inbox', vendor: '#/hub', mentor: '#/community', developer: '#/developer' }[state.user.role] || '#/feeds';
 }
 
 // ---------------- PWA ----------------
@@ -1206,6 +1761,42 @@ window.addEventListener('beforeinstallprompt', (e) => {
   renderChrome();
 });
 $('#install').addEventListener('click', promptInstall);
+let feedSearchTimer;
+const syncFeedSearch = (val, { immediate = false, navigate = false } = {}) => {
+  state.feedQuery = val;
+  const sq = $('#sidebar-q'), mq = $('#mobile-q');
+  if (sq && sq.value !== val) sq.value = val;
+  if (mq && mq.value !== val) mq.value = val;
+  const seg = location.hash.replace(/^#\/?/, '').split('/')[0] || 'feeds';
+  if (seg !== 'feeds') {
+    if (navigate || val.trim()) location.hash = '#/feeds';
+    return;
+  }
+  clearTimeout(feedSearchTimer);
+  if (immediate) { if (val.trim()) trackInteraction('search', { q: val.trim() }); state.onFeedSearch?.(val); }
+  else feedSearchTimer = setTimeout(() => { if (val.trim()) trackInteraction('search', { q: val.trim() }); state.onFeedSearch?.(val); }, 220);
+};
+for (const sel of ['#sidebar-q', '#mobile-q']) {
+  const el = $(sel);
+  if (!el) continue;
+  el.addEventListener('input', (e) => syncFeedSearch(e.target.value));
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); syncFeedSearch(e.target.value, { immediate: true, navigate: true }); }
+  });
+}
+$('#top-search-btn')?.addEventListener('click', () => {
+  const bar = $('#mobile-search-bar');
+  const btn = $('#top-search-btn');
+  if (!bar) return;
+  const open = bar.hidden;
+  bar.hidden = !open;
+  btn?.setAttribute('aria-expanded', String(open));
+  if (open) $('#mobile-q')?.focus();
+});
+$('#top-create-btn')?.addEventListener('click', () => composeSheet(() => {
+  const seg = location.hash.replace(/^#\/?/, '').split('/')[0] || 'feeds';
+  if (['feeds', 'reels', 'account', 'farmer'].includes(seg)) route();
+}));
 const syncOnline = () => ($('#offline').hidden = navigator.onLine);
 window.addEventListener('online', syncOnline);
 window.addEventListener('offline', syncOnline);
@@ -1225,49 +1816,27 @@ function route() {
 }
 
 async function renderRoute() {
-  const pathRoute = location.pathname.replace(/^\/+|\/+$/g, '');
-  let [, name = '', arg] = location.hash.replace(/^#/, '').split('/');
-  if (!name) {
-    if (['login', 'register', 'forgot-password', 'reset-password'].includes(pathRoute)) {
-      name = pathRoute;
-    } else {
-      name = 'feeds';
-    }
-  }
-  const publicViews = new Set(['login', 'register', 'forgot-password', 'reset-password']);
-  if (!state.user && !publicViews.has(name)) {
-    history.replaceState(null, '', '/login');
-    location.hash = '#/login';
-    return;
-  }
+  const [, name = 'feeds', arg] = location.hash.replace(/^#/, '').split('/');
   const fn = views[name] || views.feeds;
   state.cleanups.splice(0).forEach((f) => f());
   const fresh = view.cloneNode(false);
   view.replaceWith(fresh);
   view = fresh;
   closeModal();
+  document.body.classList.toggle('reels-mode', name === 'reels');
   renderChrome();
+  renderRightRail(name === 'feeds' && !arg);
   window.scrollTo(0, 0);
   try { await fn(arg && decodeURIComponent(arg)); } catch (e) { view.innerHTML = `<div class="empty card">${esc(e.message)}</div>`; }
-  if (['farmer', 'mentor'].includes(state.user?.role)) refreshCommunity().then(renderChrome);
+  if (['farmer', 'mentor', 'officer'].includes(state.user?.role)) refreshCommunity().then(renderChrome);
 }
 
 window.addEventListener('hashchange', route);
 (async () => {
   syncOnline();
   try { state.meta = await api('/meta'); } catch { /* offline: defaults */ }
+  try { state.settings = { ...state.settings, ...(await api('/settings')) }; } catch { /* offline: defaults */ }
+  applySettings();
   await refreshUser();
-  const pathRoute = location.pathname.replace(/^\/+|\/+$/g, '');
-  if (!state.user && !['register', 'forgot-password', 'reset-password'].includes(pathRoute) && !location.hash.startsWith('#/reset-password') && !location.hash.startsWith('#/register') && !location.hash.startsWith('#/forgot-password')) {
-    if (location.pathname !== '/login') history.replaceState(null, '', '/login');
-    location.hash = '#/login';
-  } else if (state.user && pathRoute === 'login') {
-    if (state.admin?.isAdmin || state.user.role === 'admin') {
-      location.href = '/admin/dashboard';
-      return;
-    }
-    history.replaceState(null, '', '/');
-    location.hash = '#/feeds';
-  }
   route();
 })();
