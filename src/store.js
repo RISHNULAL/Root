@@ -44,10 +44,42 @@ function loadFallbackVideos(dbFile) {
   return structuredClone(DEFAULT_VIDEO_LIBRARY);
 }
 
+const DEFAULT_DISTRICTS = {
+  Thiruvananthapuram: ['Neyyattinkara', 'Kattakada', 'Nedumangad', 'Thiruvananthapuram', 'Chirayinkeezhu', 'Varkala'],
+  Kollam: ['Kollam', 'Karunagappally', 'Kunnathur', 'Kottarakkara', 'Punalur', 'Pathanapuram'],
+  Pathanamthitta: ['Adoor', 'Konni', 'Kozhencherry', 'Ranni', 'Mallappally', 'Thiruvalla'],
+  Alappuzha: ['Ambalappuzha', 'Cherthala', 'Karthikappally', 'Chengannur', 'Mavelikkara', 'Kuttanad'],
+  Kottayam: ['Kottayam', 'Changanassery', 'Kanjirappally', 'Meenachil (Pala)', 'Vaikom'],
+  Idukki: ['Thodupuzha', 'Devikulam', 'Udumbanchola', 'Peerumade', 'Idukki'],
+  Ernakulam: ['Kanayannur (Kochi)', 'Kochi', 'Aluva', 'Kunnathunad', 'Muvattupuzha', 'Kothamangalam', 'Paravur'],
+  Thrissur: ['Thrissur', 'Chalakudy', 'Mukundapuram', 'Chavakkad', 'Kodungallur', 'Thalappilly', 'Kunnamkulam'],
+  Palakkad: ['Palakkad', 'Alathur', 'Chittur', 'Ottappalam', 'Pattambi', 'Mannarkkad', 'Attappady'],
+  Malappuram: ['Ernad (Manjeri)', 'Perinthalmanna', 'Nilambur', 'Ponnani', 'Tirur', 'Tirurangadi', 'Kondotty'],
+  Kozhikode: ['Kozhikode', 'Vadakara', 'Koyilandy', 'Thamarassery'],
+  Wayanad: ['Sulthan Bathery', 'Mananthavady', 'Vythiri (Kalpetta)'],
+  Kannur: ['Kannur', 'Thalassery', 'Taliparamba', 'Iritty', 'Payyanur'],
+  Kasaragod: ['Kasaragod', 'Hosdurg', 'Vellarikundu', 'Manjeshwaram'],
+};
+
+const buildDefaultLocalBodies = () => {
+  const out = [];
+  let i = 1;
+  for (const [district, list] of Object.entries(DEFAULT_DISTRICTS)) {
+    for (const name of list) {
+      out.push({ id: `lb_${i++}`, district, name, type: 'Panchayath / Block' });
+    }
+  }
+  return out;
+};
+
 const EMPTY = {
   users: [], products: [], orders: [], notices: [], reads: {},
   posts: [], uploads: [], threads: [], messages: [], seeds: [],
   bookmarks: {}, topics: [], workers: [],
+  conversations: [], conversation_members: [], groups: [], group_members: [],
+  order_items: [], order_status_history: [], payments: [], notifications: [],
+  local_bodies: [],
+  audit_logs: [],
   videos: [],
   interactions: {},
   follows: {},
@@ -88,6 +120,23 @@ class Store {
   get bookmarks() { return this.data.bookmarks; }
   get topics() { return this.data.topics; }
   get workers() { return this.data.workers; }
+  get conversations() { return (Array.isArray(this.data.conversations) ? this.data.conversations : (this.data.conversations = [])); }
+  get conversation_members() { return (Array.isArray(this.data.conversation_members) ? this.data.conversation_members : (this.data.conversation_members = [])); }
+  get groups() { return (Array.isArray(this.data.groups) ? this.data.groups : (this.data.groups = [])); }
+  get group_members() { return (Array.isArray(this.data.group_members) ? this.data.group_members : (this.data.group_members = [])); }
+  get order_items() { return (Array.isArray(this.data.order_items) ? this.data.order_items : (this.data.order_items = [])); }
+  get order_status_history() { return (Array.isArray(this.data.order_status_history) ? this.data.order_status_history : (this.data.order_status_history = [])); }
+  get payments() { return (Array.isArray(this.data.payments) ? this.data.payments : (this.data.payments = [])); }
+  get notifications() { return (Array.isArray(this.data.notifications) ? this.data.notifications : (this.data.notifications = [])); }
+  get local_bodies() {
+    if (!Array.isArray(this.data.local_bodies) || !this.data.local_bodies.length) {
+      this.data.local_bodies = buildDefaultLocalBodies();
+    }
+    return this.data.local_bodies;
+  }
+  get audit_logs() {
+    return (Array.isArray(this.data.audit_logs) ? this.data.audit_logs : (this.data.audit_logs = []));
+  }
   get videos() {
     if (!Array.isArray(this.data.videos) || !this.data.videos.length) {
       this.data.videos = loadFallbackVideos(this.file);
@@ -116,4 +165,7 @@ class Store {
   }
 }
 
-module.exports = { Store, DEFAULT_FEATURED_VIDEOS, DEFAULT_VIDEO_LIBRARY };
+const DEFAULT_ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'suryaputhran2006@gmail.com';
+const DEFAULT_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test123';
+
+module.exports = { Store, DEFAULT_FEATURED_VIDEOS, DEFAULT_VIDEO_LIBRARY, DEFAULT_DISTRICTS, DEFAULT_ADMIN_EMAIL, DEFAULT_ADMIN_PASSWORD };

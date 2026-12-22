@@ -8,7 +8,7 @@ const POST_TYPES = {
   seed: ['Seed poster', 'amber', 'seed'],
   method: ['Method', '', 'sliders'],
 };
-const ROLE_LABEL = { farmer: 'Farmer', consumer: 'Buyer', officer: 'Krishi Bhavan', mentor: 'Expert / Mentor', vendor: 'Seed & Agri Vendor', developer: 'Developer / Admin' };
+const ROLE_LABEL = { user: 'Member', admin: 'Developer / Admin', farmer: 'Member', consumer: 'Member', officer: 'Krishi Bhavan', mentor: 'Mentor', vendor: 'Member', developer: 'Developer / Admin' };
 const THREAD_STATUS = { pending: ['Pending', 'amber'], active: ['Active', ''], declined: ['Declined', 'grey'], cancelled: ['Cancelled', 'grey'], ended: ['Ended', 'grey'] };
 
 function parseYouTubeId(raw) {
@@ -79,7 +79,7 @@ function featuredVideosHtml(videos = [], { compact = false, title = 'Curated Agr
 
 function addFeaturedVideoSheet(onDone) {
   openModal(`<h2>Add Featured Agriculture Video</h2>
-    <p class="muted small">Paste any YouTube link (watch, youtu.be, or shorts). It appears in Learn Hub and Home / Feed.</p>
+    <p class="muted small">Paste any YouTube link (watch, youtu.be, or shorts). It appears in Learn Hub and Home.</p>
     <form class="form" id="fvf">
       <div><label for="fv-title">Video title</label><input id="fv-title" name="title" required maxlength="140" placeholder="e.g. Drip Fertigation Setup for Banana"></div>
       <div class="two">
@@ -199,6 +199,58 @@ function nativePlayerMediaHtml(v) {
   return `<img class="yt-inline-thumb" src="${esc(thumb)}" alt="${esc(v.title)}" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='${fallbackThumb}'">`;
 }
 
+const PREVIEW_SECONDS = 60;
+
+// Lightweight playback timestamp tracker shared between Home previews and Learn Hub.
+const playbackTimestamps = (() => {
+  const mem = {};
+  const KEY = 'root_vid_ts';
+  try { Object.assign(mem, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch { /* ignore */ }
+  let saveTimer = null;
+  const flush = () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      try { localStorage.setItem(KEY, JSON.stringify(mem)); } catch { /* ignore */ }
+    }, 600);
+  };
+  return {
+    get(id) { return Math.max(0, Math.round(Number(mem[id]) || 0)); },
+    set(id, sec) {
+      if (!id) return;
+      mem[id] = Math.max(0, Number(sec) || 0);
+      flush();
+    },
+  };
+})();
+
+function formatTimestamp(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+let ytApiPromise = null;
+function loadYouTubeAPI() {
+  if (window.YT && typeof window.YT.Player === 'function') return Promise.resolve(window.YT);
+  if (ytApiPromise) return ytApiPromise;
+  ytApiPromise = new Promise((resolve) => {
+    const prevReady = window.onYouTubeIframeAPIReady;
+    const timer = setTimeout(() => resolve(null), 5000);
+    window.onYouTubeIframeAPIReady = () => {
+      clearTimeout(timer);
+      if (typeof prevReady === 'function') { try { prevReady(); } catch { /* ignore */ } }
+      resolve(window.YT || null);
+    };
+    if (!document.querySelector('script[src*="youtube.com/iframe_api"]')) {
+      const s = document.createElement('script');
+      s.src = 'https://www.youtube.com/iframe_api';
+      s.async = true;
+      s.onerror = () => { clearTimeout(timer); resolve(null); };
+      document.head.appendChild(s);
+    }
+  });
+  return ytApiPromise;
+}
+
 function feedVideoCard(v) {
   const id = v.videoId || v.youtubeId || parseYouTubeId(v.youtubeUrl || '');
   if (!id) return '';
@@ -208,7 +260,8 @@ function feedVideoCard(v) {
   const fKey = v.followTargetId || author.id || `ch:${cat.toLowerCase()}`;
   const isSelf = Boolean(state.user && author.id && state.user.id === author.id);
   const loc = [author.subDistrict, author.district].filter(Boolean).join(', ') || 'Kerala';
-  return `<article class="card post nv-card ${isShort ? 'is-short' : 'is-video'}" data-autoplay-card data-yt-id="${esc(id)}" data-media-kind="${isUploadedVideo(v) ? 'upload' : 'youtube'}" data-vid-url="${esc(v.videoUrl || '')}" data-vid-id="${esc(id)}" data-vid-cat="${esc(cat)}" data-vid-tags="${esc((v.tags || []).join(','))}">
+  const learnHref = `#learn?video=${encodeURIComponent(id)}&t=${playbackTimestamps.get(id)}`;
+  return `<article class="card post nv-card ${isShort ? 'is-short' : 'is-video is-preview'}" data-autoplay-card data-preview="${isShort ? '0' : '1'}" data-yt-id="${esc(id)}" data-media-kind="${isUploadedVideo(v) ? 'upload' : 'youtube'}" data-vid-url="${esc(v.videoUrl || '')}" data-vid-id="${esc(id)}" data-vid-cat="${esc(cat)}" data-vid-tags="${esc((v.tags || []).join(','))}">
     <header class="post-head">
       ${avatar(author)}
       <div class="ph-main">
@@ -224,13 +277,19 @@ function feedVideoCard(v) {
     <div class="nv-stage ${isShort ? 'is-short' : 'is-video'}">
       <div class="nv-slot ${isShort ? 'is-short' : 'is-video'}">
         <div class="nv-media" data-yt-media>${nativePlayerMediaHtml(v)}</div>
+        ${!isShort ? `<span class="nv-preview-badge">Preview · ${formatTimestamp(PREVIEW_SECONDS)}</span>` : ''}
         <button type="button" class="nv-shield" data-nv-toggle aria-label="Play or pause video">
           <span class="nv-pulse" aria-hidden="true">${icon('play')}</span>
         </button>
+        ${!isShort ? `<div class="nv-preview-ended" data-preview-ended hidden>
+          <span class="nv-pe-label">Preview ended · ${formatTimestamp(PREVIEW_SECONDS)}</span>
+          <a class="btn small nv-pe-cta" href="${learnHref}" data-continue-vid="${esc(id)}">Continue Watching in Learn Hub →</a>
+          <button type="button" class="nv-pe-replay" data-replay-preview="${esc(id)}">Replay preview</button>
+        </div>` : ''}
         <button type="button" class="yt-mute-btn" data-yt-mute="${esc(id)}" aria-pressed="false" aria-label="Unmute video" title="Mute / Unmute">
           ${icon('volumeOff')}
         </button>
-        <div class="nv-progress" aria-hidden="true"><span></span></div>
+        <div class="nv-progress ${isShort ? '' : 'is-live-bar'}" aria-hidden="true"><span data-prog-fill></span></div>
       </div>
     </div>
     <div class="post-actions">
@@ -244,65 +303,14 @@ function feedVideoCard(v) {
       ${author.id ? `<a class="who" href="#/farmer/${esc(author.id)}">${esc(author.name)}</a>` : `<span class="who">${esc(author.name)}</span>`}
       ${esc(v.title)}
     </p>
-    <div class="row tags" style="padding:0 1rem .65rem;gap:.35rem">
-      <span class="tag grey">#${esc(cat.replace(/\s+/g, ''))}</span>
-      ${isShort ? `<a class="tag" href="#/reels/${esc(id)}">Watch in Reels</a>` : ''}
-      ${v.commentCount ? `<button type="button" class="link muted small" data-vcomments="${esc(id)}" style="margin-left:auto">${v.commentCount} comment${v.commentCount === 1 ? '' : 's'}</button>` : ''}
+    <div class="row spread tags" style="padding:0 1rem .75rem;gap:.5rem">
+      <div class="row" style="gap:.35rem">
+        <span class="tag grey">#${esc(cat.replace(/\s+/g, ''))}</span>
+        ${v.commentCount ? `<button type="button" class="link muted small" data-vcomments="${esc(id)}">${v.commentCount} comment${v.commentCount === 1 ? '' : 's'}</button>` : ''}
+      </div>
+      ${!isShort ? `<a class="btn small watch-full-btn" href="${learnHref}" data-continue-vid="${esc(id)}">Continue Watching →</a>` : ''}
     </div>
   </article>`;
-}
-
-function reelSlideHtml(v) {
-  const id = v.videoId || v.youtubeId || parseYouTubeId(v.youtubeUrl || '');
-  if (!id) return '';
-  const author = videoAuthorOf(v);
-  const cat = v.category || v.topic || 'Agriculture';
-  const fKey = v.followTargetId || author.id || `ch:${cat.toLowerCase()}`;
-  const isSelf = Boolean(state.user && author.id && state.user.id === author.id);
-  const loc = [author.subDistrict, author.district].filter(Boolean).join(', ');
-  return `<section class="reel-slide" data-autoplay-card data-yt-id="${esc(id)}" data-media-kind="${isUploadedVideo(v) ? 'upload' : 'youtube'}" data-vid-url="${esc(v.videoUrl || '')}" data-vid-id="${esc(id)}" data-vid-cat="${esc(cat)}" data-vid-tags="${esc((v.tags || []).join(','))}">
-    <div class="reel-frame">
-      <div class="nv-media" data-yt-media>${nativePlayerMediaHtml(v)}</div>
-      <div class="reel-vignette-top" aria-hidden="true"></div>
-      <div class="reel-vignette-bottom" aria-hidden="true"></div>
-      <button type="button" class="nv-shield" data-nv-toggle aria-label="Play or pause reel">
-        <span class="nv-pulse" aria-hidden="true">${icon('play')}</span>
-      </button>
-      <div class="reel-actions" aria-label="Reel actions">
-        <button type="button" class="reel-act like ${v.liked ? 'on' : ''}" data-vlike="${esc(id)}" aria-pressed="${Boolean(v.liked)}" aria-label="Like">
-          <span>${icon('heart')}</span><small data-vlike-cnt="${esc(id)}">${formatCountShort(v.likes)}</small>
-        </button>
-        <button type="button" class="reel-act" data-vcomments="${esc(id)}" aria-label="Comments">
-          <span>${icon('comment')}</span><small data-vcmt-cnt="${esc(id)}">${formatCountShort(v.commentCount)}</small>
-        </button>
-        <button type="button" class="reel-act" data-vshare="${esc(id)}" aria-label="Share">
-          <span>${icon('share')}</span><small>Share</small>
-        </button>
-        <button type="button" class="reel-act save ${v.saved ? 'on' : ''}" data-vsave="${esc(id)}" aria-pressed="${Boolean(v.saved)}" aria-label="Save">
-          <span>${icon('bookmark')}</span><small>${v.saved ? 'Saved' : 'Save'}</small>
-        </button>
-        <button type="button" class="reel-act yt-mute-btn-reel" data-yt-mute="${esc(id)}" aria-pressed="false" aria-label="Unmute reel">
-          <span class="mute-ico">${icon('volumeOff')}</span><small>Sound</small>
-        </button>
-      </div>
-      <div class="reel-overlay-bottom">
-        <div class="reel-creator">
-          ${avatar(author, 'sm')}
-          <div class="reel-creator-meta">
-            ${author.id ? `<a href="#/farmer/${esc(author.id)}" class="who"${ml(author.name)}>${esc(author.name)}</a>` : `<b${ml(author.name)}>${esc(author.name)}</b>`}
-            ${loc ? `<span>${esc(loc)}</span>` : ''}
-          </div>
-          ${!isSelf ? `<button type="button" class="follow-pill light ${v.following ? 'is-following' : ''}" data-follow="${esc(fKey)}">${v.following ? 'Following' : 'Follow'}</button>` : ''}
-        </div>
-        <p class="reel-caption"${ml(v.title)}>${esc(v.title)}</p>
-        <div class="reel-tags">
-          <span class="reel-tag">#${esc(cat.replace(/\s+/g, ''))}</span>
-          ${(v.tags || []).slice(0, 2).filter((t) => t.toLowerCase() !== cat.toLowerCase()).map((t) => `<span class="reel-tag">#${esc(t.replace(/\s+/g, ''))}</span>`).join('')}
-        </div>
-      </div>
-      <div class="nv-progress" aria-hidden="true"><span></span></div>
-    </div>
-  </section>`;
 }
 
 async function videoCommentsSheet(videoId, onCount) {
@@ -338,15 +346,59 @@ async function videoCommentsSheet(videoId, onCount) {
   });
 }
 
-function bindNativePlayers(container, { threshold = 0.6, root = null, videosMap = new Map() } = {}) {
+function bindNativePlayers(container, { threshold = 0.55, root = null, videosMap = new Map() } = {}) {
   let activeCard = null;
-  let globalMuted = true;
+  let activeYtPlayer = null;
+  let activeTick = null;
+  let activeElapsed = 0;
+  const vc = () => window.videoController || null;
+  const isMutedGlobal = () => (vc() ? vc().isMuted() : true);
+  const setMutedGlobal = (m) => { if (vc()) vc().setMuted(m); };
   const viewedIds = new Set();
   const ratios = new Map();
 
-  const postCmd = (iframe, func) => {
+  const stopTracking = () => {
+    if (activeTick) { clearInterval(activeTick); activeTick = null; }
+  };
+
+  const destroyYtPlayer = () => {
+    if (activeYtPlayer) {
+      try { activeYtPlayer.destroy(); } catch { /* ignore */ }
+      activeYtPlayer = null;
+    }
+  };
+
+  const updateProgressBar = (card, sec) => {
+    const fill = card?.querySelector('[data-prog-fill]');
+    if (!fill || card?.dataset.preview !== '1') return;
+    const pct = Math.min(100, Math.max(0, (sec / PREVIEW_SECONDS) * 100));
+    fill.style.width = `${pct}%`;
+  };
+
+  const syncContinueLinks = (card, id, sec) => {
+    const rounded = Math.max(0, Math.round(sec));
+    const href = `#learn?video=${encodeURIComponent(id)}&t=${rounded}`;
+    card?.querySelectorAll('[data-continue-vid]').forEach((a) => { a.setAttribute('href', href); });
+  };
+
+  const getCardCurrentTime = (card) => {
+    if (!card) return 0;
+    const id = card.dataset.ytId;
+    if (card.dataset.mediaKind === 'upload') {
+      const vid = card.querySelector('video');
+      if (vid && Number.isFinite(vid.currentTime)) return vid.currentTime;
+    } else if (activeCard === card && activeYtPlayer && typeof activeYtPlayer.getCurrentTime === 'function') {
+      try {
+        const t = Number(activeYtPlayer.getCurrentTime());
+        if (Number.isFinite(t) && t >= 0) return t;
+      } catch { /* fallback to activeElapsed */ }
+    }
+    return activeCard === card ? activeElapsed : playbackTimestamps.get(id);
+  };
+
+  const postCmd = (iframe, func, args = []) => {
     try {
-      iframe?.contentWindow?.postMessage(JSON.stringify({ event: 'command', func, args: [] }), '*');
+      iframe?.contentWindow?.postMessage(JSON.stringify({ event: 'command', func, args }), '*');
     } catch { /* ignore cross-origin postMessage errors */ }
   };
 
@@ -370,6 +422,13 @@ function bindNativePlayers(container, { threshold = 0.6, root = null, videosMap 
   };
 
   const restoreCard = (card) => {
+    stopTracking();
+    const id = card?.dataset.ytId;
+    if (id && card?.dataset.preview === '1' && activeCard === card) {
+      const cur = getCardCurrentTime(card);
+      if (cur > 0) playbackTimestamps.set(id, cur);
+    }
+    destroyYtPlayer();
     const media = card?.querySelector('[data-yt-media]');
     if (!media) return;
     const kind = card.dataset.mediaKind;
@@ -381,42 +440,142 @@ function bindNativePlayers(container, { threshold = 0.6, root = null, videosMap 
       if (oldFrame) postCmd(oldFrame, 'pauseVideo');
       media.innerHTML = media.dataset.thumbHtml;
     }
-    card.classList.remove('is-playing', 'is-paused');
+    const endedEl = card.querySelector('[data-preview-ended]');
+    if (endedEl) endedEl.hidden = true;
+    card.classList.remove('is-playing', 'is-paused', 'is-preview-done');
     syncMuteBtn(card, true);
+  };
+
+  const endPreview = (card) => {
+    stopTracking();
+    if (!card || activeCard !== card) return;
+    const id = card.dataset.ytId;
+    playbackTimestamps.set(id, PREVIEW_SECONDS);
+    updateProgressBar(card, PREVIEW_SECONDS);
+    syncContinueLinks(card, id, PREVIEW_SECONDS);
+    const endedEl = card.querySelector('[data-preview-ended]');
+    if (card.dataset.mediaKind === 'upload') {
+      const vid = card.querySelector('video');
+      if (vid) { vid.pause(); vid.muted = true; }
+    } else if (activeYtPlayer && typeof activeYtPlayer.pauseVideo === 'function') {
+      try { activeYtPlayer.pauseVideo(); activeYtPlayer.mute(); } catch { /* ignore */ }
+    } else {
+      postCmd(card.querySelector('iframe'), 'pauseVideo');
+      postCmd(card.querySelector('iframe'), 'mute');
+    }
+    syncMuteBtn(card, true);
+    card.classList.add('is-paused', 'is-preview-done');
+    if (endedEl) endedEl.hidden = false;
+  };
+
+  const startTracking = (card) => {
+    stopTracking();
+    if (!card || card.dataset.preview !== '1') return;
+    const id = card.dataset.ytId;
+    activeTick = setInterval(() => {
+      if (activeCard !== card || card.classList.contains('is-paused')) return;
+      let sec = activeElapsed + 0.5;
+      if (card.dataset.mediaKind === 'upload') {
+        const vid = card.querySelector('video');
+        if (vid && Number.isFinite(vid.currentTime)) sec = vid.currentTime;
+      } else if (activeYtPlayer && typeof activeYtPlayer.getCurrentTime === 'function') {
+        try {
+          const ytT = Number(activeYtPlayer.getCurrentTime());
+          if (Number.isFinite(ytT) && ytT > 0) sec = ytT;
+        } catch { /* keep elapsed fallback */ }
+      }
+      activeElapsed = sec;
+      playbackTimestamps.set(id, sec);
+      updateProgressBar(card, sec);
+      syncContinueLinks(card, id, sec);
+      if (sec >= PREVIEW_SECONDS) endPreview(card);
+    }, 500);
   };
 
   const activateCard = (card) => {
     if (activeCard === card) return;
     if (activeCard) restoreCard(activeCard);
+    if (!card) {
+      activeCard = null;
+      vc()?.setActive(null, null);
+      return;
+    }
+    // Pause & mute every other video/audio track across the entire page before starting newCard.
+    vc()?.setActive(card, () => {
+      if (activeCard === card) {
+        restoreCard(card);
+        activeCard = null;
+      }
+    });
     activeCard = card;
-    if (!card) return;
+    activeElapsed = 0;
     const id = card.dataset.ytId;
     const media = card.querySelector('[data-yt-media]');
+    const isPreview = card.dataset.preview === '1';
     if (!id || !media) return;
+    const endedEl = card.querySelector('[data-preview-ended]');
+    if (endedEl) endedEl.hidden = true;
+    const muted = isMutedGlobal();
+    updateProgressBar(card, 0);
 
     if (card.dataset.mediaKind === 'upload') {
       const vid = media.querySelector('video');
       if (vid) {
-        vid.muted = globalMuted;
+        vid.muted = muted;
+        if (isPreview) vid.currentTime = 0;
         const p = vid.play();
         if (p && typeof p.catch === 'function') p.catch(() => { vid.muted = true; vid.play().catch(() => {}); });
+        if (isPreview && !vid.dataset.prevBound) {
+          vid.dataset.prevBound = '1';
+          vid.addEventListener('timeupdate', () => {
+            if (activeCard !== card || card.dataset.preview !== '1') return;
+            activeElapsed = vid.currentTime;
+            playbackTimestamps.set(id, vid.currentTime);
+            updateProgressBar(card, vid.currentTime);
+            syncContinueLinks(card, id, vid.currentTime);
+            if (vid.currentTime >= PREVIEW_SECONDS) endPreview(card);
+          });
+        }
       }
     } else {
       if (!media.dataset.thumbHtml) media.dataset.thumbHtml = media.innerHTML;
+      const iframeId = `nv-yt-${Math.random().toString(36).slice(2, 9)}`;
       const originParam = /^https?:/.test(location.origin) ? `&origin=${encodeURIComponent(location.origin)}` : '';
-      const src = `https://www.youtube.com/embed/${encodeURIComponent(id)}?autoplay=1&mute=1&playsinline=1&controls=0&rel=0&modestbranding=1&iv_load_policy=3&disablekb=1&loop=1&playlist=${encodeURIComponent(id)}&enablejsapi=1${originParam}`;
-      media.innerHTML = `<iframe src="${src}" title="root video player" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" loading="lazy"></iframe>`;
+      const rangeParam = isPreview ? `&start=0&end=${PREVIEW_SECONDS}` : `&loop=1&playlist=${encodeURIComponent(id)}`;
+      const src = `https://www.youtube.com/embed/${encodeURIComponent(id)}?autoplay=1&mute=1&playsinline=1&controls=0&rel=0&modestbranding=1&iv_load_policy=3&disablekb=1${rangeParam}&enablejsapi=1${originParam}`;
+      media.innerHTML = `<iframe id="${iframeId}" src="${src}" title="root video player" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" loading="lazy"></iframe>`;
       const iframe = media.querySelector('iframe');
       iframe?.addEventListener('load', () => {
-        if (activeCard === card && !globalMuted) {
+        if (activeCard === card && !isMutedGlobal()) {
           postCmd(iframe, 'unMute');
           syncMuteBtn(card, false);
         }
       });
+      // Wire YouTube IFrame API to read exact player.getCurrentTime() & control mute/pause cleanly
+      loadYouTubeAPI().then((YT) => {
+        if (!YT || activeCard !== card || !document.getElementById(iframeId)) return;
+        try {
+          activeYtPlayer = new YT.Player(iframeId, {
+            events: {
+              onReady: (ev) => {
+                if (activeCard !== card) { ev.target.pauseVideo(); ev.target.mute(); return; }
+                if (isMutedGlobal()) ev.target.mute();
+                else ev.target.unMute();
+                ev.target.playVideo();
+              },
+              onStateChange: (ev) => {
+                if (activeCard !== card) return;
+                if (ev.data === YT.PlayerState.ENDED && card.dataset.preview === '1') endPreview(card);
+              },
+            },
+          });
+        } catch { /* fallback ticker still tracks cleanly */ }
+      });
     }
     card.classList.add('is-playing');
-    card.classList.remove('is-paused');
-    syncMuteBtn(card, globalMuted);
+    card.classList.remove('is-paused', 'is-preview-done');
+    syncMuteBtn(card, muted);
+    startTracking(card);
     if (!viewedIds.has(id)) {
       viewedIds.add(id);
       trackInteraction('video', {
@@ -427,12 +586,44 @@ function bindNativePlayers(container, { threshold = 0.6, root = null, videosMap 
     }
   };
 
+  const replayPreview = (card) => {
+    const id = card?.dataset.ytId;
+    if (!id) return;
+    activeElapsed = 0;
+    playbackTimestamps.set(id, 0);
+    updateProgressBar(card, 0);
+    syncContinueLinks(card, id, 0);
+    card.classList.remove('is-preview-done', 'is-paused');
+    const endedEl = card.querySelector('[data-preview-ended]');
+    if (endedEl) endedEl.hidden = true;
+    if (card.dataset.mediaKind === 'upload') {
+      const vid = card.querySelector('video');
+      if (vid) { vid.currentTime = 0; vid.play().catch(() => {}); }
+    } else if (activeYtPlayer && typeof activeYtPlayer.seekTo === 'function') {
+      try { activeYtPlayer.seekTo(0, true); activeYtPlayer.playVideo(); } catch { /* ignore */ }
+    } else {
+      postCmd(card.querySelector('iframe'), 'seekTo', [0, true]);
+      postCmd(card.querySelector('iframe'), 'playVideo');
+    }
+    startTracking(card);
+    showPulse(card, 'play');
+  };
+
   const togglePlayPause = (card) => {
     if (activeCard !== card) { activateCard(card); return showPulse(card, 'play'); }
+    if (card.classList.contains('is-preview-done')) return replayPreview(card);
     const paused = card.classList.toggle('is-paused');
+    if (paused) {
+      stopTracking();
+      playbackTimestamps.set(card.dataset.ytId, getCardCurrentTime(card));
+    } else {
+      startTracking(card);
+    }
     if (card.dataset.mediaKind === 'upload') {
       const vid = card.querySelector('video');
       if (vid) { if (paused) vid.pause(); else vid.play().catch(() => {}); }
+    } else if (activeYtPlayer && typeof activeYtPlayer.pauseVideo === 'function') {
+      try { if (paused) activeYtPlayer.pauseVideo(); else activeYtPlayer.playVideo(); } catch { /* ignore */ }
     } else {
       postCmd(card.querySelector('iframe'), paused ? 'pauseVideo' : 'playVideo');
     }
@@ -441,24 +632,45 @@ function bindNativePlayers(container, { threshold = 0.6, root = null, videosMap 
 
   const pickBest = () => {
     let best = null;
-    let bestRatio = threshold;
+    let bestRatio = threshold; // minimum 0.55 visibility required
     for (const [card, ratio] of ratios.entries()) {
       if (!card.isConnected) { ratios.delete(card); continue; }
       if (ratio >= bestRatio) { bestRatio = ratio; best = card; }
     }
     if (best) activateCard(best);
-    else if (activeCard && (ratios.get(activeCard) || 0) < 0.25) activateCard(null);
+    else if (activeCard) activateCard(null);
   };
 
   const io = 'IntersectionObserver' in window
     ? new IntersectionObserver((entries) => {
       for (const entry of entries) ratios.set(entry.target, entry.intersectionRatio);
       pickBest();
-    }, { root, threshold: [0, 0.25, 0.5, threshold, 0.85, 1] })
+    }, { root, threshold: [0.35, 0.6, 0.85] })
     : null;
 
   container.addEventListener('click', async (e) => {
     try {
+      const replayBtn = e.target.closest('[data-replay-preview]');
+      if (replayBtn) {
+        const card = replayBtn.closest('[data-autoplay-card]');
+        if (card) replayPreview(card);
+        return;
+      }
+      const contLink = e.target.closest('[data-continue-vid]');
+      if (contLink) {
+        e.preventDefault();
+        const vidId = contLink.dataset.continueVid;
+        const card = contLink.closest('[data-autoplay-card]');
+        const sec = Math.max(0, Math.round(getCardCurrentTime(card) || playbackTimestamps.get(vidId)));
+        playbackTimestamps.set(vidId, sec);
+        stopTracking();
+        if (card?.dataset.mediaKind === 'upload') card.querySelector('video')?.pause();
+        else if (activeYtPlayer && typeof activeYtPlayer.pauseVideo === 'function') {
+          try { activeYtPlayer.pauseVideo(); } catch { /* ignore */ }
+        }
+        location.hash = `#learn?video=${encodeURIComponent(vidId)}&t=${sec}`;
+        return;
+      }
       const shield = e.target.closest('[data-nv-toggle]');
       if (shield) {
         const card = shield.closest('[data-autoplay-card]');
@@ -469,15 +681,18 @@ function bindNativePlayers(container, { threshold = 0.6, root = null, videosMap 
       if (muteBtn) {
         const card = muteBtn.closest('[data-autoplay-card]');
         if (!card) return;
-        globalMuted = !globalMuted;
+        const nextMuted = !isMutedGlobal();
+        setMutedGlobal(nextMuted);
         if (activeCard !== card) activateCard(card);
         if (card.dataset.mediaKind === 'upload') {
           const vid = card.querySelector('video');
-          if (vid) vid.muted = globalMuted;
+          if (vid) vid.muted = nextMuted;
+        } else if (activeYtPlayer && typeof activeYtPlayer.mute === 'function') {
+          try { if (nextMuted) activeYtPlayer.mute(); else activeYtPlayer.unMute(); } catch { /* ignore */ }
         } else {
-          postCmd(card.querySelector('iframe'), globalMuted ? 'mute' : 'unMute');
+          postCmd(card.querySelector('iframe'), nextMuted ? 'mute' : 'unMute');
         }
-        syncMuteBtn(card, globalMuted);
+        syncMuteBtn(card, nextMuted);
         return;
       }
       const likeBtn = e.target.closest('[data-vlike]');
@@ -522,10 +737,9 @@ function bindNativePlayers(container, { threshold = 0.6, root = null, videosMap 
       }
       const shareBtn = e.target.closest('[data-vshare]');
       if (shareBtn) {
-        const vid = shareBtn.dataset.vshare;
-        const url = `${location.origin}/#/reels/${encodeURIComponent(vid)}`;
-        if (navigator.share) { try { await navigator.share({ title: 'root Reel', url }); return; } catch { /* fallback */ } }
-        try { await navigator.clipboard.writeText(url); toast('Reel link copied'); } catch { toast(url); }
+        const url = `${location.origin}/#/feeds`;
+        if (navigator.share) { try { await navigator.share({ title: 'root agriculture video', url }); return; } catch { /* fallback */ } }
+        try { await navigator.clipboard.writeText(url); toast('Link copied'); } catch { toast(url); }
         return;
       }
       const followBtn = e.target.closest('[data-follow]');
@@ -559,6 +773,8 @@ function bindNativePlayers(container, { threshold = 0.6, root = null, videosMap 
   };
 
   state.cleanups.push(() => {
+    stopTracking();
+    destroyYtPlayer();
     io?.disconnect();
     if (activeCard) restoreCard(activeCard);
     activeCard = null;
@@ -689,15 +905,20 @@ function veteranBadge(u, full = false) {
   return full ? `<span class="vet">${icon('award')}Veteran farmer</span>` : `<span class="vet-i" title="${title}" aria-label="${title}">${icon('award')}</span>`;
 }
 function roleBadge(u) {
+  if (!u) return '';
   if (u.role === 'officer') return '<span class="tag badge-official">Krishi Bhavan</span>';
-  if (u.role === 'mentor') return '<span class="tag badge-expert">Expert</span>';
-  if (u.role === 'vendor') return '<span class="tag amber">Seed & Agri Vendor</span>';
+  if (u.role === 'admin' || u.role === 'developer') return '<span class="tag badge-official">Admin</span>';
+  if (u.is_mentor || u.isMentor || u.role === 'mentor') {
+    const scope = u.mentor_scope === 'district' ? 'District Mentor' : 'Panchayath Mentor';
+    const title = [scope, u.mentor_specialty].filter(Boolean).join(' · ');
+    return `<span class="tag badge-expert" title="${esc(title)}">${icon('award')}Mentor</span>`;
+  }
   return '';
 }
 const nameLine = (u) => `<a class="who" href="#/farmer/${esc(u.id)}" data-close${ml(u.name)}>${esc(u.name)}</a>${u.veteran ? veteranBadge(u) : ''}`;
-const isFarmer = () => state.user?.role === 'farmer';
+const isFarmer = () => ['user', 'farmer'].includes(state.user?.role);
 const canPostFeed = () => Boolean(state.user);
-const canUploadPhotos = () => ['farmer', 'officer', 'mentor', 'vendor'].includes(state.user?.role);
+const canUploadPhotos = () => ['user', 'farmer', 'officer', 'mentor', 'vendor'].includes(state.user?.role);
 const locText = (u) => [u.place, u.subDistrict, u.district].filter(Boolean).map(esc).join(', ');
 const experience = (u) => [u.yearsFarming != null ? `${u.yearsFarming} yr${u.yearsFarming === 1 ? '' : 's'} exp.` : '', u.subDistrict || u.district].filter(Boolean).map(esc).join(' · ');
 const cropChips = (list) => (list || []).map((c) => `<span class="tag grey"${ml(c)}>${esc(c)}</span>`).join('');
@@ -1120,7 +1341,7 @@ function postCard(p) {
       <span class="burst" aria-hidden="true">${icon('heart')}</span></div>` : '';
   const yt = p.youtubeUrl || (p.youtubeId ? `https://www.youtube.com/watch?v=${p.youtubeId}` : '');
   const video = yt ? youtubeCard(yt, p.text || 'root video update')
-    : p.video ? `<div class="post-video-wrap"><video class="post-video" src="${esc(p.video)}" autoplay muted loop playsinline preload="metadata" controls></video></div>` : '';
+    : p.video ? `<div class="post-video-wrap"><video class="post-video" src="${esc(p.video)}" muted loop playsinline preload="metadata" controls></video></div>` : '';
   return `<article class="card post ${isOfficial ? 'official' : ''}" id="post-${p.id}" data-id="${p.id}">
     <header class="post-head">${avatar(p.author)}
       <div class="ph-main"><div class="ph-name">${nameLine(p.author)}${roleBadge(p.author)}</div>
@@ -1303,8 +1524,8 @@ function composeSheet(onDone, { defaultMode } = {}) {
   openModal(`<h2>New Post / Video</h2>
     <div class="seg compose-mode-tabs" id="cm-tabs" role="tablist" aria-label="Create type">
       <button type="button" data-cm="post" class="${mode === 'post' ? 'active' : ''}">${icon('image')}Post</button>
-      <button type="button" data-cm="youtube" class="${mode === 'youtube' ? 'active' : ''}">${icon('reels')}YouTube Link</button>
-      <button type="button" data-cm="upload" class="${mode === 'upload' ? 'active' : ''}">${icon('video')}Upload Video</button>
+      <button type="button" data-cm="youtube" class="${mode === 'youtube' ? 'active' : ''}">${icon('video')}YouTube Link</button>
+      <button type="button" data-cm="upload" class="${mode === 'upload' ? 'active' : ''}">${icon('plus')}Upload Video</button>
     </div>
 
     <div id="cm-post" ${mode === 'post' ? '' : 'hidden'}>
@@ -1313,8 +1534,8 @@ function composeSheet(onDone, { defaultMode } = {}) {
         <div class="seg" role="radiogroup" aria-label="Post type">${Object.entries(types).map(([k, [l, , ico]], i) => `<label><input type="radio" name="type" value="${k}" ${(officer ? k === 'official' : i === 0) ? 'checked' : ''}><span>${icon(ico)}${l}</span></label>`).join('')}</div>
         <textarea name="text" maxlength="2200" placeholder="Share a crop update, seed poster, or method… · കൃഷിയിടത്തിലെ വിശേഷങ്ങൾ…" aria-label="Post text" style="min-height:110px"></textarea>
         <div><label for="ptags">Tags <span class="muted">(optional, comma separated)</span></label><input id="ptags" name="tags" placeholder="e.g. paddy, organic, subsidy"></div>
-        ${officer ? '<label class="check"><input type="checkbox" name="pinned" checked> Pin official update to top of Feeds</label>' : ''}
-        ${allowPhotos ? pickerHtml(4, 'Add photos') : '<p class="muted small" style="margin:0">Tip: switch to <b>YouTube Link</b> or <b>Upload Video</b> above to share videos &amp; Reels.</p>'}
+        ${officer ? '<label class="check"><input type="checkbox" name="pinned" checked> Pin official update to top of Home</label>' : ''}
+        ${allowPhotos ? pickerHtml(4, 'Add photos') : '<p class="muted small" style="margin:0">Tip: switch to <b>YouTube Link</b> or <b>Upload Video</b> above to share videos on Home.</p>'}
         <button class="btn block" type="submit">${icon('send')}<span>Share post</span></button>
       </form>
     </div>
@@ -1322,35 +1543,35 @@ function composeSheet(onDone, { defaultMode } = {}) {
     <div id="cm-youtube" ${mode === 'youtube' ? '' : 'hidden'}>
       <form class="form section" id="ytf" novalidate>
         <div class="cm-err" id="ytf-err" role="alert" hidden></div>
-        <p class="muted small" style="margin:0">Paste any <code>youtube.com/watch?v=</code>, <code>youtu.be/</code>, or <code>youtube.com/shorts/</code> URL. Shorts automatically appear in the <b>Reels</b> tab.</p>
-        <div><label for="cm-yt-url">YouTube Link</label><input id="cm-yt-url" name="youtubeUrl" type="url" inputmode="url" placeholder="https://youtube.com/shorts/..."></div>
+        <p class="muted small" style="margin:0">Paste any <code>youtube.com/watch?v=</code>, <code>youtu.be/</code>, or <code>youtube.com/shorts/</code> URL. It plays inline on <b>Home</b> and <b>Learn Hub</b>.</p>
+        <div><label for="cm-yt-url">YouTube Link</label><input id="cm-yt-url" name="youtubeUrl" type="url" inputmode="url" placeholder="https://www.youtube.com/watch?v=..."></div>
         <div id="cm-yt-status" class="muted small" hidden></div>
         <div id="cm-yt-prev" class="yt-preview-host"></div>
         <div><label for="cm-yt-title">Caption / Title <span class="muted">(auto-filled)</span></label><input id="cm-yt-title" name="title" maxlength="180" placeholder="Auto-filled from link"></div>
         <div class="two">
           <div><label for="cm-yt-cat">Category</label><select id="cm-yt-cat" name="category">${fields.map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
-          <div><label for="cm-yt-type">Display as</label><select id="cm-yt-type" name="type"><option value="auto">Auto (Shorts → Reel)</option><option value="short">Reel (9:16)</option><option value="video">Feed Video (16:9)</option></select></div>
+          <div><label for="cm-yt-type">Aspect ratio</label><select id="cm-yt-type" name="type"><option value="auto">Auto</option><option value="video">Landscape (16:9)</option><option value="short">Vertical (9:16)</option></select></div>
         </div>
         <div><label for="cm-yt-tags">Tags <span class="muted">(optional, comma separated)</span></label><input id="cm-yt-tags" name="tags" placeholder="e.g. paddy, kerala, organic"></div>
-        <button class="btn block" type="submit">${icon('send')}<span>Publish Video / Reel</span></button>
+        <button class="btn block" type="submit">${icon('send')}<span>Publish Video</span></button>
       </form>
     </div>
 
     <div id="cm-upload" ${mode === 'upload' ? '' : 'hidden'}>
       <form class="form section" id="upvf" novalidate>
         <div class="cm-err" id="upvf-err" role="alert" hidden></div>
-        <p class="muted small" style="margin:0">Upload an <b>MP4</b> or <b>WebM</b> video (max 25 MB). Plays natively with autoplay, mute &amp; loop inside Feeds and Reels.</p>
+        <p class="muted small" style="margin:0">Upload an <b>MP4</b> or <b>WebM</b> video (max 25 MB). Plays natively inline on <b>Home</b> with autoplay, mute &amp; loop.</p>
         <label class="upload-drop" id="upv-drop">
           <input type="file" id="upv-file" accept="video/mp4,video/webm,.mp4,.webm" hidden>
           <span class="mi">${icon('video')}</span>
           <b id="upv-label">Choose MP4 or WebM video</b>
-          <span class="muted small">Vertical clips look best in Reels (9:16)</span>
+          <span class="muted small">MP4 or WebM · up to 25 MB</span>
         </label>
         <div id="upv-prev" hidden><video id="upv-video" class="nv-preview-vid" autoplay muted loop playsinline controls></video></div>
         <div><label for="upv-title">Caption / Title</label><input id="upv-title" name="title" maxlength="180" placeholder="e.g. Drip fertigation setup in my banana plot"></div>
         <div class="two">
           <div><label for="upv-cat">Category</label><select id="upv-cat" name="category">${fields.map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
-          <div><label for="upv-type">Display as</label><select id="upv-type" name="type"><option value="short">Reel (9:16)</option><option value="video">Feed Video (16:9)</option></select></div>
+          <div><label for="upv-type">Aspect ratio</label><select id="upv-type" name="type"><option value="video">Landscape (16:9)</option><option value="short">Vertical (9:16)</option></select></div>
         </div>
         <div><label for="upv-tags">Tags <span class="muted">(optional, comma separated)</span></label><input id="upv-tags" name="tags" placeholder="e.g. organic, harvest"></div>
         <button class="btn block" type="submit">${icon('send')}<span>Upload &amp; Publish</span></button>
@@ -1423,7 +1644,7 @@ function composeSheet(onDone, { defaultMode } = {}) {
       if (!val) { prev.innerHTML = ''; st.hidden = true; lastId = ''; return; }
       if (!id) { prev.innerHTML = ''; st.hidden = false; st.textContent = 'Enter a valid youtube.com/watch?v=, youtu.be/, or youtube.com/shorts/ URL.'; return; }
       const isShort = /\/shorts\//i.test(val);
-      st.textContent = isShort ? 'Detected vertical Short — will publish as a Reel.' : 'Fetching video details…';
+      st.textContent = isShort ? 'Vertical video detected — ready to post.' : 'Fetching video details…';
       st.hidden = false;
       prev.innerHTML = `<div class="nv-prev-thumb ${isShort ? 'is-short' : ''}"><img src="https://img.youtube.com/vi/${id}/hqdefault.jpg" alt="Preview"></div>`;
       if (id === lastId) return;
@@ -1432,7 +1653,7 @@ function composeSheet(onDone, { defaultMode } = {}) {
         try {
           const meta = await api('/videos/oembed?url=' + encodeURIComponent(val));
           if (meta.title && !yf.title.value) yf.title.value = meta.title;
-          st.textContent = meta.title ? `${isShort ? 'Reel ready' : 'Video ready'}: ${meta.title}` : 'Preview ready — add a caption below.';
+          st.textContent = meta.title ? `Video ready: ${meta.title}` : 'Preview ready — add a caption below.';
         } catch {
           st.textContent = 'Preview ready — add a caption below.';
         }
@@ -1453,12 +1674,12 @@ function composeSheet(onDone, { defaultMode } = {}) {
           body: { youtubeUrl: val, title: yf.title.value.trim(), category: yf.category.value, type: finalType, tags: yf.tags.value },
         });
         closeModal();
-        toast(finalType === 'short' ? 'Reel published to Feeds & Reels!' : 'Video published to Feeds!');
+        toast('Video published to Home!');
         onDone?.({ kind: 'video', video: res.video, postId: res.postId });
       } catch (err) {
         showErr(errEl, err.message || 'Could not publish YouTube video.');
       } finally {
-        setBusy(btn, false, 'Publish Video / Reel');
+        setBusy(btn, false, 'Publish Video');
       }
     });
   }
@@ -1507,7 +1728,7 @@ function composeSheet(onDone, { defaultMode } = {}) {
           body: { videoUrl, title, category: uf.category.value, type: uf.type.value, tags: uf.tags.value },
         });
         closeModal();
-        toast(uf.type.value === 'short' ? 'Reel uploaded to Feeds & Reels!' : 'Video uploaded to Feeds!');
+        toast('Video uploaded to Home!');
         onDone?.({ kind: 'video', video: res.video, postId: res.postId });
       } catch (err) {
         showErr(errEl, err.message || 'Video upload failed. Please try again.');
@@ -1529,7 +1750,7 @@ async function feedView(container, { author, postId, savedOnly = false } = {}) {
     return;
   }
   let type = '', saved = Boolean(savedOnly), tag = '', next = null, posts = [];
-  // Default Home / Feed to All Kerala, while boosting user's district/sub-district to the top.
+  // Default Home to All Kerala, while boosting user's district/sub-district to the top.
   let district = '', subDistrict = '';
   let manualRegion = false;
   const userDist = state.user?.district || '';
@@ -1555,7 +1776,7 @@ async function feedView(container, { author, postId, savedOnly = false } = {}) {
           ${state.user ? `<button data-saved="1">${icon('bookmark')}Saved</button>` : ''}
         </div>
       </div>
-      ${state.user ? `<button class="card compose-prompt compact" id="compose">${avatar(state.user)}<span class="muted">${state.user.role === 'officer' ? 'Publish an official Krishi Bhavan update or story…' : 'Share a harvest update, Reel, or video…'}</span>${icon('video')}</button>` : ''}
+      ${state.user ? `<button class="card compose-prompt compact" id="compose">${avatar(state.user)}<span class="muted">${state.user.role === 'officer' ? 'Publish an official Krishi Bhavan update or story…' : 'Share a harvest update, photo, or video…'}</span>${icon('video')}</button>` : ''}
       <div id="active-tag" class="section" hidden></div>
       <div id="posts" class="feed section"></div>
       <div id="kerala-fallback" class="feed section" hidden></div>
@@ -1618,7 +1839,7 @@ async function feedView(container, { author, postId, savedOnly = false } = {}) {
       stories = buildStoriesList([]);
       if (sh) sh.innerHTML = storiesBarHtml(stories, { canAdd: state.user?.role === 'officer' });
     }
-    nativeCtl = bindNativePlayers(container, { threshold: 0.6, videosMap });
+    nativeCtl = bindNativePlayers(container, { threshold: 0.55, videosMap });
   } else container.innerHTML = '<div id="posts" class="feed"></div><div id="more-wrap" class="more-wrap"></div>';
 
   const list = container.querySelector('#posts');
@@ -1635,7 +1856,7 @@ async function feedView(container, { author, postId, savedOnly = false } = {}) {
     const maxLen = Math.max(postItems.length, 0);
     for (let i = 0; i < maxLen; i++) {
       out.push(postCard(postItems[i]));
-      // Interleave a native-feel video/Reel card after every 1–2 posts
+      // Interleave a native-feel video card after every 1–2 posts
       if (!author && !saved && !type && !tag && vi < freshVids.length && (i === 0 || i % 2 === 1)) {
         out.push(feedVideoCard(freshVids[vi++]));
       }
@@ -2076,7 +2297,7 @@ async function seedsView(container, { owner } = {}) {
 // ---------------- profile editing ----------------
 function editProfileSheet(onDone) {
   const u = state.user;
-  const hasFarm = ['farmer', 'mentor', 'vendor'].includes(u.role);
+  const hasFarm = ['user', 'farmer', 'mentor', 'vendor'].includes(u.role);
   openModal(`<h2>Edit profile</h2>
     <form class="form" id="epf">
       <div><label for="ep-name">Name</label><input id="ep-name" name="name" required maxlength="80" value="${esc(u.name)}" autocomplete="name"></div>
@@ -2179,40 +2400,29 @@ async function threadView(id) {
   }
 }
 
-// ---------------- Instagram-style 3-column profile grid ----------------
+// ---------------- Profile 3-column grid (Posts | Saved) ----------------
+function openVideoPreviewModal(v) {
+  const id = v.videoId || '';
+  const body = v.videoUrl
+    ? `<video class="nv-preview-vid" src="${esc(v.videoUrl)}" autoplay muted loop playsinline controls style="max-height:70vh"></video>`
+    : `<div class="yt-embed"><iframe src="https://www.youtube.com/embed/${encodeURIComponent(id)}?autoplay=1&rel=0&modestbranding=1" title="${esc(v.title)}" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>`;
+  openModal(`<h2${ml(v.title)}>${esc(v.title)}</h2>${body}<div class="row spread section" style="margin-top:.65rem"><span class="tag">${esc(v.category || 'Agriculture')}</span><span class="muted small">${esc(formatViews(v.views))}</span></div>`);
+}
+
 async function renderProfileMediaGrid(host, { userId, tab = 'posts', isOwn = false } = {}) {
   host.innerHTML = '<div class="muted small" style="padding:1.25rem;text-align:center">Loading…</div>';
-  if (tab === 'reels') {
-    const res = await api('/videos?' + new URLSearchParams({ author: userId, limit: '48' }));
-    const items = res.videos || [];
-    if (!items.length) {
-      host.innerHTML = `<div class="empty"><span class="big">${icon('reels')}</span>No Reels or videos yet.${isOwn ? '<button type="button" class="btn secondary small section" id="ig-empty-add">Add a Reel or Video</button>' : ''}</div>`;
-      host.querySelector('#ig-empty-add')?.addEventListener('click', () => composeSheet(() => renderProfileMediaGrid(host, { userId, tab, isOwn }), { defaultMode: 'youtube' }));
-      return;
-    }
-    host.innerHTML = `<div class="ig-grid">${items.map((v) => {
-      const thumb = v.videoUrl
-        ? `<video src="${esc(v.videoUrl)}" muted playsinline preload="metadata"></video>`
-        : `<img src="${esc(v.thumbnail || `https://img.youtube.com/vi/${v.videoId}/hqdefault.jpg`)}" alt="${esc(v.title)}" loading="lazy">`;
-      return `<a class="ig-tile is-reel" href="#/reels/${esc(v.videoId)}" aria-label="${esc(v.title)}">
-        ${thumb}
-        <span class="ig-badge">${icon('reels')}</span>
-        <span class="ig-overlay"><span>${icon('play')}${formatCountShort(v.views)}</span></span>
-      </a>`;
-    }).join('')}</div>`;
-    return;
-  }
-
   if (tab === 'saved') {
     if (!isOwn) { host.innerHTML = '<div class="empty">Saved items are private.</div>'; return; }
     const [pRes, vRes] = await Promise.all([
       api('/posts?saved=1&limit=30'),
       api('/videos?saved=1&limit=48'),
     ]);
+    const vids = vRes.videos || [];
+    const vidsById = new Map(vids.map((v) => [v.videoId, v]));
     const tiles = [
-      ...(vRes.videos || []).map((v) => ({
-        href: `#/reels/${esc(v.videoId)}`,
-        isReel: true,
+      ...vids.map((v) => ({
+        isVideo: true,
+        vid: v.videoId,
         label: v.title,
         media: v.videoUrl
           ? `<video src="${esc(v.videoUrl)}" muted playsinline preload="metadata"></video>`
@@ -2220,8 +2430,8 @@ async function renderProfileMediaGrid(host, { userId, tab = 'posts', isOwn = fal
         stat: v.likes,
       })),
       ...(pRes.posts || []).map((p) => ({
+        isVideo: false,
         href: `#/feeds/${esc(p.id)}`,
-        isReel: false,
         label: p.text || 'Saved post',
         media: p.photos?.[0]
           ? `<img src="${esc(p.photos[0])}" alt="" loading="lazy">`
@@ -2230,24 +2440,32 @@ async function renderProfileMediaGrid(host, { userId, tab = 'posts', isOwn = fal
       })),
     ];
     host.innerHTML = tiles.length
-      ? `<div class="ig-grid">${tiles.map((t) => `<a class="ig-tile ${t.isReel ? 'is-reel' : ''}" href="${t.href}" aria-label="${esc(t.label)}">${t.media}${t.isReel ? `<span class="ig-badge">${icon('reels')}</span>` : ''}<span class="ig-overlay"><span>${icon('heart')}${formatCountShort(t.stat)}</span></span></a>`).join('')}</div>`
-      : `<div class="empty"><span class="big">${icon('bookmark')}</span>No saved posts or Reels yet.</div>`;
+      ? `<div class="ig-grid">${tiles.map((t) => (t.isVideo
+        ? `<button type="button" class="ig-tile" data-open-vid="${esc(t.vid)}" aria-label="${esc(t.label)}">${t.media}<span class="ig-badge">${icon('video')}</span><span class="ig-overlay"><span>${icon('heart')}${formatCountShort(t.stat)}</span></span></button>`
+        : `<a class="ig-tile" href="${t.href}" aria-label="${esc(t.label)}">${t.media}<span class="ig-overlay"><span>${icon('heart')}${formatCountShort(t.stat)}</span></span></a>`)).join('')}</div>`
+      : `<div class="empty"><span class="big">${icon('bookmark')}</span>No saved posts or videos yet.</div>`;
+    host.querySelector('.ig-grid')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-open-vid]');
+      if (btn && vidsById.has(btn.dataset.openVid)) openVideoPreviewModal(vidsById.get(btn.dataset.openVid));
+    });
     return;
   }
 
-  // Default: Posts tab (3-column grid mixing photo/text posts + uploaded videos)
+  // Posts tab (3-column grid mixing photo/text posts + videos)
   const [pRes, vRes] = await Promise.all([
     api('/posts?' + new URLSearchParams({ author: userId, limit: '30' })),
     api('/videos?' + new URLSearchParams({ author: userId, limit: '30' })),
   ]);
+  const vidsById = new Map((vRes.videos || []).map((v) => [v.videoId, v]));
+  const postVidIds = new Set((pRes.posts || []).map((p) => p.youtubeId || p.video).filter(Boolean));
   const combined = [
     ...(pRes.posts || []).map((p) => ({ at: p.createdAt, kind: 'post', p })),
-    ...(vRes.videos || []).map((v) => ({ at: v.createdAt, kind: 'video', v })),
+    ...(vRes.videos || []).filter((v) => !postVidIds.has(v.videoId) && !postVidIds.has(v.videoUrl)).map((v) => ({ at: v.createdAt, kind: 'video', v })),
   ].sort((a, b) => b.at - a.at);
 
   if (!combined.length) {
     host.innerHTML = `<div class="empty"><span class="big">${icon('image')}</span>No posts yet.${isOwn ? '<button type="button" class="btn secondary small section" id="ig-empty-add">+ New Video / Post</button>' : ''}</div>`;
-    host.querySelector('#ig-empty-add')?.addEventListener('click', () => composeSheet(() => renderProfileMediaGrid(host, { userId, tab, isOwn }), { defaultMode: canPostFeed() ? 'post' : 'youtube' }));
+    host.querySelector('#ig-empty-add')?.addEventListener('click', () => composeSheet(() => renderProfileMediaGrid(host, { userId, tab, isOwn })));
     return;
   }
   host.innerHTML = `<div class="ig-grid">${combined.map((item) => {
@@ -2256,14 +2474,529 @@ async function renderProfileMediaGrid(host, { userId, tab = 'posts', isOwn = fal
       const thumb = v.videoUrl
         ? `<video src="${esc(v.videoUrl)}" muted playsinline preload="metadata"></video>`
         : `<img src="${esc(v.thumbnail || `https://img.youtube.com/vi/${v.videoId}/hqdefault.jpg`)}" alt="${esc(v.title)}" loading="lazy">`;
-      return `<a class="ig-tile is-reel" href="#/reels/${esc(v.videoId)}" aria-label="${esc(v.title)}">${thumb}<span class="ig-badge">${icon('reels')}</span><span class="ig-overlay"><span>${icon('play')}${formatCountShort(v.views)}</span></span></a>`;
+      return `<button type="button" class="ig-tile" data-open-vid="${esc(v.videoId)}" aria-label="${esc(v.title)}">${thumb}<span class="ig-badge">${icon('video')}</span><span class="ig-overlay"><span>${icon('play')}${formatCountShort(v.views)}</span></span></button>`;
     }
     const p = item.p;
+    const isVid = Boolean(p.video || p.youtubeId);
     const media = p.photos?.[0]
       ? `<img src="${esc(p.photos[0])}" alt="" loading="lazy">`
-      : `<div class="ig-text-tile">${esc((p.text || 'Update').slice(0, 90))}</div>`;
-    return `<a class="ig-tile" href="#/feeds/${esc(p.id)}" aria-label="${esc(p.text || 'Post')}">${media}<span class="ig-overlay"><span>${icon('heart')}${formatCountShort(p.likes)}</span></span></a>`;
+      : p.video
+        ? `<video src="${esc(p.video)}" muted playsinline preload="metadata"></video>`
+        : p.youtubeId
+          ? `<img src="https://img.youtube.com/vi/${esc(p.youtubeId)}/hqdefault.jpg" alt="" loading="lazy">`
+          : `<div class="ig-text-tile">${esc((p.text || 'Update').slice(0, 90))}</div>`;
+    return `<a class="ig-tile" href="#/feeds/${esc(p.id)}" aria-label="${esc(p.text || 'Post')}">${media}${isVid ? `<span class="ig-badge">${icon('video')}</span>` : ''}<span class="ig-overlay"><span>${icon('heart')}${formatCountShort(p.likes)}</span></span></a>`;
   }).join('')}</div>`;
+  host.querySelector('.ig-grid')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-open-vid]');
+    if (btn && vidsById.has(btn.dataset.openVid)) openVideoPreviewModal(vidsById.get(btn.dataset.openVid));
+  });
+}
+
+// ---------------- 2-pane Community Chat & Group Hub ----------------
+function fmtDateDivider(ts) {
+  const d = new Date(ts);
+  const now = new Date();
+  const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  if (sameDay(d, now)) return 'Today';
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (sameDay(d, y)) return 'Yesterday';
+  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
+}
+
+function fmtMsgTime(ts) {
+  return new Date(ts).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+}
+
+async function openNewGroupModal(onCreated) {
+  if (!state.user) return openSignInModal('Sign in to create a farmer group.');
+  let farmers = [];
+  try { farmers = await api('/community/farmers'); } catch { /* empty */ }
+  const districts = state.meta.districts || [];
+  openModal(`<h2>New Farmer Group</h2>
+    <p class="muted small" style="margin:-.25rem 0 .75rem">Create a group for crop advice, seed sharing, or local Krishi Bhavan updates.</p>
+    <div id="ng-err" class="cm-err" role="alert" hidden></div>
+    <form class="form" id="ngf">
+      <div><label for="ng-name">Group name</label><input id="ng-name" name="name" required maxlength="80" placeholder="e.g. Chalakudy Paddy Farmers"></div>
+      <div class="two">
+        <div><label for="ng-crop">Crop focus</label><input id="ng-crop" name="cropFocus" maxlength="40" placeholder="e.g. Paddy, Organic"></div>
+        <div><label for="ng-dist">District scope</label><select id="ng-dist" name="district"><option value="ALL">All Kerala</option>${districts.map((d) => `<option value="${esc(d)}" ${d === state.user.district ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select></div>
+      </div>
+      <div><label for="ng-sub">Sub-District / Block <span class="muted">(optional)</span></label><input id="ng-sub" name="subDistrict" maxlength="80" value="${esc(state.user.subDistrict || '')}" placeholder="e.g. Kondotty, Chalakudy"></div>
+      <div><label for="ng-desc">Description</label><textarea id="ng-desc" name="description" maxlength="300" style="min-height:66px" placeholder="What is this group about?"></textarea></div>
+      <div>
+        <label>Add farmers &amp; mentors <span class="muted">(${farmers.length} available)</span></label>
+        <div class="member-pick-list">
+          ${farmers.length ? farmers.map((f) => `
+            <label class="member-pick-row">
+              <input type="checkbox" name="memberIds" value="${esc(f.id)}">
+              ${avatar(f, 'sm')}
+              <span class="mp-info"><b>${esc(f.name)}</b><small>${esc(ROLE_LABEL[f.role] || f.role)} · ${esc([f.subDistrict, f.district].filter(Boolean).join(', '))}</small></span>
+            </label>`).join('') : '<div class="muted small" style="padding:.5rem">No other farmers registered yet.</div>'}
+        </div>
+      </div>
+      <button class="btn block" type="submit">${icon('plus')}<span>Create Group</span></button>
+    </form>`);
+  const f = $('#ngf');
+  const errEl = $('#ng-err');
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errEl.hidden = true;
+    const name = f.name.value.trim();
+    if (!name) { errEl.textContent = 'Enter a group name.'; errEl.hidden = false; return; }
+    const memberIds = [...f.querySelectorAll('input[name="memberIds"]:checked')].map((i) => i.value);
+    const btn = f.querySelector('[type=submit]');
+    btn.disabled = true; btn.querySelector('span').textContent = 'Creating…';
+    try {
+      const g = await api('/community/groups', {
+        method: 'POST',
+        body: {
+          name,
+          cropFocus: f.cropFocus.value.trim(),
+          district: f.district.value,
+          subDistrict: f.subDistrict.value.trim(),
+          description: f.description.value.trim(),
+          memberIds,
+        },
+      });
+      closeModal();
+      toast(`Created "${g.name}"`);
+      onCreated?.(g);
+    } catch (err) {
+      errEl.textContent = err.message || 'Could not create group.';
+      errEl.hidden = false;
+    } finally {
+      btn.disabled = false; btn.querySelector('span').textContent = 'Create Group';
+    }
+  });
+}
+
+async function openGroupInfoModal(groupId, onUpdated) {
+  const g = await api(`/community/groups/${encodeURIComponent(groupId)}`);
+  const existingIds = new Set((g.members || []).map((m) => m.id));
+  let candidates = [];
+  if (state.user) {
+    try { candidates = (await api('/community/farmers')).filter((f) => !existingIds.has(f.id)); } catch { /* ignore */ }
+  }
+  const canRemoveOthers = g.myRole === 'admin' || state.user?.role === 'officer';
+  const scope = g.district === 'ALL' ? 'All Kerala' : [g.subDistrict, g.district].filter(Boolean).join(', ');
+  openModal(`<h2>${esc(g.name)}</h2>
+    <div class="row" style="gap:.4rem;margin-bottom:.5rem">
+      ${g.cropFocus ? `<span class="tag">${esc(g.cropFocus)}</span>` : ''}
+      <span class="tag grey">${icon('pin')}${esc(scope)}</span>
+      <span class="tag grey">${g.memberCount} member${g.memberCount === 1 ? '' : 's'}</span>
+    </div>
+    ${g.description ? `<p class="muted small" style="margin:.25rem 0 .85rem">${esc(g.description)}</p>` : ''}
+    <h3 style="margin:.5rem 0 .35rem;font-size:.9rem">Members</h3>
+    <div class="member-pick-list" id="gi-members">
+      ${(g.members || []).map((m) => `
+        <div class="member-pick-row">
+          ${avatar(m, 'sm')}
+          <span class="mp-info"><b>${esc(m.name)}</b> ${m.groupRole === 'admin' ? '<span class="tag badge-expert">Admin</span>' : ''} ${roleBadge(m)}<small>${esc([m.subDistrict, m.district].filter(Boolean).join(', '))}</small></span>
+          ${state.user && (canRemoveOthers && m.id !== state.user.id) ? `<button type="button" class="link small danger" data-rm-mem="${esc(m.id)}">Remove</button>` : ''}
+        </div>`).join('')}
+    </div>
+    ${state.user && candidates.length ? `
+      <div class="section" style="margin-top:.85rem">
+        <label for="gi-add-sel">Add a farmer to this group</label>
+        <div class="row" style="gap:.45rem">
+          <select id="gi-add-sel" style="flex:1">${candidates.map((c) => `<option value="${esc(c.id)}">${esc(c.name)} · ${esc(c.district)}</option>`).join('')}</select>
+          <button type="button" class="btn small" id="gi-add-btn">${icon('plus')}Add</button>
+        </div>
+      </div>` : ''}
+    <div class="row section" style="gap:.5rem;margin-top:1rem">
+      ${!state.user ? `<button type="button" class="btn block" id="gi-signin">Sign in to join</button>`
+        : g.isMember ? `<button type="button" class="btn danger small" id="gi-leave">Leave Group</button>`
+        : `<button type="button" class="btn small" id="gi-join">${icon('plus')}Join Group</button>`}
+    </div>`);
+  $('#gi-signin')?.addEventListener('click', () => openSignInModal('Sign in to join this farmer group.'));
+  $('#gi-add-btn')?.addEventListener('click', async () => {
+    const uid = $('#gi-add-sel')?.value;
+    if (!uid) return;
+    try {
+      const updated = await api(`/community/groups/${encodeURIComponent(groupId)}/members`, { method: 'POST', body: { userId: uid } });
+      toast('Member added');
+      onUpdated?.(updated);
+      openGroupInfoModal(groupId, onUpdated);
+    } catch (err) { toast(err.message, true); }
+  });
+  $('#gi-join')?.addEventListener('click', async () => {
+    try {
+      const updated = await api(`/community/groups/${encodeURIComponent(groupId)}/members`, { method: 'POST', body: {} });
+      toast(`Joined ${g.name}`);
+      onUpdated?.(updated);
+      closeModal();
+    } catch (err) { toast(err.message, true); }
+  });
+  $('#gi-leave')?.addEventListener('click', async () => {
+    if (!confirm(`Leave "${g.name}"?`)) return;
+    try {
+      const updated = await api(`/community/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(state.user.id)}`, { method: 'DELETE' });
+      toast('Left group');
+      onUpdated?.(updated);
+      closeModal();
+    } catch (err) { toast(err.message, true); }
+  });
+  $('#gi-members')?.addEventListener('click', async (e) => {
+    const rm = e.target.closest('[data-rm-mem]'); if (!rm) return;
+    try {
+      const updated = await api(`/community/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(rm.dataset.rmMem)}`, { method: 'DELETE' });
+      toast('Member removed');
+      onUpdated?.(updated);
+      openGroupInfoModal(groupId, onUpdated);
+    } catch (err) { toast(err.message, true); }
+  });
+}
+
+async function communityChatHub(container, initialTab = 'groups') {
+  let tab = ['chats', 'groups', 'farmers'].includes(initialTab) ? initialTab : (state.user ? 'groups' : 'groups');
+  let searchQ = '';
+  let conversations = [];
+  let groups = [];
+  let farmers = [];
+  let active = null; // { kind: 'direct' | 'group', id, title, subtitle, scope, data }
+  let activeMessages = [];
+  let lastMsgAt = 0;
+  let pollTimer = null;
+
+  container.innerHTML = `<div class="comm-shell" id="comm-shell">
+    <aside class="comm-left" aria-label="Chats and groups">
+      <div class="comm-left-head">
+        <div>
+          <h1>Community</h1>
+          <div class="comm-utils">
+            <a href="#/community/forum">Forum Q&amp;A</a>
+            <a href="#/community/mentors">Mentors</a>
+            <a href="#/community/seeds">Seeds</a>
+          </div>
+        </div>
+        <button type="button" class="btn small" id="comm-new-group">${icon('plus')}New Group</button>
+      </div>
+      <div class="comm-tabs" id="comm-tabs" role="tablist">
+        <button type="button" data-ctab="chats" class="${tab === 'chats' ? 'active' : ''}">Direct Chats</button>
+        <button type="button" data-ctab="groups" class="${tab === 'groups' ? 'active' : ''}">Farmer Groups</button>
+        <button type="button" data-ctab="farmers" class="${tab === 'farmers' ? 'active' : ''}">Find Farmers</button>
+      </div>
+      <div class="comm-search">
+        ${icon('search')}
+        <input id="comm-q" type="search" placeholder="Search farmers, groups, or chats..." aria-label="Search farmers, groups, or chats">
+      </div>
+      <div class="comm-list" id="comm-list"></div>
+    </aside>
+    <section class="comm-right" id="comm-right" aria-label="Active conversation">
+      <div class="comm-empty">
+        <span class="big">${icon('forum')}</span>
+        <b>Welcome to root Community</b>
+        <p class="muted small">Chat directly with nearby farmers, mentors, and Krishi Bhavan officers, or join a crop group.</p>
+      </div>
+    </section>
+  </div>`;
+
+  const shell = $('#comm-shell', container);
+  const listEl = $('#comm-list', container);
+  const rightEl = $('#comm-right', container);
+
+  const stopPoll = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
+  state.cleanups.push(stopPoll);
+
+  const loadLists = async () => {
+    const qs = searchQ ? `?q=${encodeURIComponent(searchQ)}` : '';
+    const tasks = [
+      api('/community/groups' + qs).catch(() => []),
+      api('/community/farmers' + qs).catch(() => []),
+      state.user ? api('/community/conversations' + qs).catch(() => []) : Promise.resolve([]),
+    ];
+    [groups, farmers, conversations] = await Promise.all(tasks);
+    renderLeftList();
+  };
+
+  const renderLeftList = () => {
+    if (tab === 'chats') {
+      if (!state.user) {
+        listEl.innerHTML = `<div class="comm-list-empty"><p class="muted small">Sign in to view and send direct messages.</p><button type="button" class="btn small" id="cl-signin">Sign in</button></div>`;
+        listEl.querySelector('#cl-signin')?.addEventListener('click', () => openSignInModal('Sign in to chat directly with farmers and mentors.'));
+        return;
+      }
+      if (!conversations.length) {
+        listEl.innerHTML = `<div class="comm-list-empty"><p class="muted small">No direct chats yet.</p><button type="button" class="btn secondary small" id="cl-find">Find Farmers</button></div>`;
+        listEl.querySelector('#cl-find')?.addEventListener('click', () => switchTab('farmers'));
+        return;
+      }
+      listEl.innerHTML = conversations.map((c) => {
+        const on = active?.kind === 'direct' && active.id === c.id;
+        const preview = c.lastMessage?.text || 'Start a conversation…';
+        return `<button type="button" class="comm-row ${on ? 'active' : ''}" data-open-conv="${esc(c.id)}">
+          ${avatar(c.other)}
+          <span class="cr-main">
+            <span class="cr-top"><b${ml(c.other.name)}>${esc(c.other.name)}</b><time>${c.lastMessage ? ago(c.lastMessage.at) : ''}</time></span>
+            <span class="cr-sub"><span class="cr-prev">${esc(preview)}</span>${c.unread ? `<span class="count">${c.unread}</span>` : ''}</span>
+          </span>
+        </button>`;
+      }).join('');
+      return;
+    }
+
+    if (tab === 'groups') {
+      if (!groups.length) {
+        listEl.innerHTML = `<div class="comm-list-empty"><p class="muted small">No farmer groups match.</p></div>`;
+        return;
+      }
+      listEl.innerHTML = groups.map((g) => {
+        const on = active?.kind === 'group' && active.id === g.id;
+        const preview = g.lastMessage
+          ? (g.lastMessage.senderName ? `${g.lastMessage.senderName.split(' ')[0]}: ${g.lastMessage.text}` : g.lastMessage.text)
+          : (g.description || 'Farmer group');
+        return `<button type="button" class="comm-row ${on ? 'active' : ''}" data-open-group="${esc(g.id)}">
+          <span class="av grp-av" aria-hidden="true">${icon('users')}</span>
+          <span class="cr-main">
+            <span class="cr-top"><b>${esc(g.name)}</b><time>${g.lastMessage ? ago(g.lastMessage.at) : ''}</time></span>
+            <span class="cr-sub"><span class="cr-prev">${esc(preview)}</span>${g.unread ? `<span class="count">${g.unread}</span>` : ''}</span>
+            <span class="cr-meta">${g.memberCount} member${g.memberCount === 1 ? '' : 's'}${g.cropFocus ? ` · ${esc(g.cropFocus)}` : ''}${g.district && g.district !== 'ALL' ? ` · ${esc(g.district)}` : ''}</span>
+          </span>
+        </button>`;
+      }).join('');
+      return;
+    }
+
+    // Find Farmers
+    if (!farmers.length) {
+      listEl.innerHTML = `<div class="comm-list-empty"><p class="muted small">No farmers match "${esc(searchQ)}".</p></div>`;
+      return;
+    }
+    listEl.innerHTML = farmers.map((f) => `
+      <div class="comm-row farmer-row">
+        ${avatar(f)}
+        <span class="cr-main">
+          <span class="cr-top"><b${ml(f.name)}>${esc(f.name)}</b></span>
+          <span class="cr-meta">${esc(ROLE_LABEL[f.role] || f.role)} · ${esc([f.subDistrict, f.district].filter(Boolean).join(', '))}</span>
+          ${f.crops?.length ? `<span class="cr-crops">${f.crops.slice(0, 3).map((c) => `<span class="tag grey">${esc(c)}</span>`).join('')}</span>` : ''}
+        </span>
+        <button type="button" class="btn secondary small" data-dm-user="${esc(f.id)}">Message</button>
+      </div>`).join('');
+  };
+
+  const renderMessagesHtml = () => {
+    let lastDay = '';
+    const me = state.user?.id;
+    const isGroup = active?.kind === 'group';
+    return activeMessages.map((m) => {
+      const day = fmtDateDivider(m.at);
+      const sep = day !== lastDay ? `<div class="comm-date-sep"><span>${esc(day)}</span></div>` : '';
+      lastDay = day;
+      if (m.system || !m.senderId) {
+        return `${sep}<div class="comm-sys-msg">${esc(m.text)}</div>`;
+      }
+      const mine = Boolean(me && m.senderId === me);
+      const sender = m.sender || { name: 'Member', role: 'farmer' };
+      return `${sep}<div class="comm-msg-row ${mine ? 'mine' : 'theirs'}">
+        ${!mine && isGroup ? avatar(sender, 'sm') : ''}
+        <div class="comm-bubble ${mine ? 'mine' : 'theirs'} ${m.pending ? 'pending' : ''}">
+          ${!mine && isGroup ? `<div class="cb-sender"><b${ml(sender.name)}>${esc(sender.name)}</b>${roleBadge(sender)}</div>` : ''}
+          <p${ml(m.text)}>${esc(m.text)}</p>
+          <time>${m.pending ? 'Sending…' : fmtMsgTime(m.at)}</time>
+        </div>
+      </div>`;
+    }).join('');
+  };
+
+  const scrollStreamBottom = () => {
+    const s = rightEl.querySelector('#comm-stream');
+    if (s) s.scrollTop = s.scrollHeight;
+  };
+
+  const renderActiveWindow = () => {
+    if (!active) return;
+    shell.classList.add('chat-open');
+    const isGroup = active.kind === 'group';
+    rightEl.innerHTML = `
+      <header class="comm-head">
+        <button type="button" class="icon-btn comm-back" id="comm-back" aria-label="Back to list">${icon('back')}</button>
+        ${isGroup ? `<span class="av grp-av" aria-hidden="true">${icon('users')}</span>` : avatar(active.other || { name: active.title })}
+        <div class="ch-main">
+          <b>${esc(active.title)}</b>
+          <span>${esc(active.subtitle)}</span>
+        </div>
+        ${active.scope ? `<span class="tag grey ch-scope">${esc(active.scope)}</span>` : ''}
+        ${isGroup ? `<button type="button" class="btn secondary small" id="comm-info-btn">Group Info</button>` : ''}
+      </header>
+      <div class="comm-stream" id="comm-stream">
+        ${activeMessages.length ? renderMessagesHtml() : '<div class="comm-stream-empty muted small">No messages yet. Say hello to start the conversation!</div>'}
+      </div>
+      <form class="comm-composer" id="comm-form">
+        <textarea id="comm-input" rows="1" maxlength="1500" placeholder="${state.user ? (isGroup ? `Message ${active.title}…` : `Message ${active.title}…`) : 'Sign in to send a message…'}" aria-label="Type a message"></textarea>
+        <button type="submit" class="btn small comm-send" aria-label="Send message">${icon('send')}</button>
+      </form>`;
+
+    scrollStreamBottom();
+    rightEl.querySelector('#comm-back')?.addEventListener('click', () => {
+      shell.classList.remove('chat-open');
+      stopPoll();
+    });
+    rightEl.querySelector('#comm-info-btn')?.addEventListener('click', () => {
+      openGroupInfoModal(active.id, (updated) => {
+        active.subtitle = `${updated.memberCount} member${updated.memberCount === 1 ? '' : 's'}${updated.cropFocus ? ` · ${updated.cropFocus}` : ''}`;
+        loadLists();
+        const subEl = rightEl.querySelector('.ch-main span');
+        if (subEl) subEl.textContent = active.subtitle;
+      });
+    });
+
+    const input = rightEl.querySelector('#comm-input');
+    const form = rightEl.querySelector('#comm-form');
+    const fit = () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 120) + 'px'; };
+    input.addEventListener('input', fit);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        form.requestSubmit();
+      }
+    });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!state.user) return openSignInModal('Sign in to send messages in Community.');
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+      fit();
+      const tempId = 'tmp_' + Date.now();
+      const optMsg = { id: tempId, senderId: state.user.id, sender: state.user, text, at: Date.now(), pending: true };
+      activeMessages.push(optMsg);
+      const stream = rightEl.querySelector('#comm-stream');
+      if (stream) { stream.innerHTML = renderMessagesHtml(); scrollStreamBottom(); }
+      try {
+        const endpoint = isGroup
+          ? `/community/groups/${encodeURIComponent(active.id)}/messages`
+          : `/community/conversations/${encodeURIComponent(active.id)}/messages`;
+        const saved = await api(endpoint, { method: 'POST', body: { text } });
+        const idx = activeMessages.findIndex((m) => m.id === tempId);
+        if (idx !== -1) activeMessages[idx] = saved;
+        lastMsgAt = Math.max(lastMsgAt, saved.at || 0);
+        if (stream) { stream.innerHTML = renderMessagesHtml(); scrollStreamBottom(); }
+        loadLists();
+        refreshCommunity().then(renderChrome);
+      } catch (err) {
+        activeMessages = activeMessages.filter((m) => m.id !== tempId);
+        if (stream) stream.innerHTML = renderMessagesHtml();
+        input.value = text;
+        fit();
+        toast(err.message || 'Failed to send message', true);
+      }
+    });
+  };
+
+  const startPolling = () => {
+    stopPoll();
+    pollTimer = setInterval(async () => {
+      if (document.hidden || !active) return;
+      try {
+        const endpoint = active.kind === 'group'
+          ? `/community/groups/${encodeURIComponent(active.id)}/messages?after=${lastMsgAt}`
+          : `/community/conversations/${encodeURIComponent(active.id)}/messages?after=${lastMsgAt}`;
+        const res = await api(endpoint);
+        const fresh = (res.messages || []).filter((m) => !activeMessages.some((x) => x.id === m.id));
+        if (fresh.length) {
+          activeMessages.push(...fresh);
+          lastMsgAt = Math.max(lastMsgAt, ...fresh.map((m) => m.at || 0));
+          const stream = rightEl.querySelector('#comm-stream');
+          if (stream) { stream.innerHTML = renderMessagesHtml(); scrollStreamBottom(); }
+          loadLists();
+        }
+      } catch { /* silent poll retry */ }
+    }, 4000);
+  };
+
+  const openGroup = async (gid) => {
+    stopPoll();
+    try {
+      const res = await api(`/community/groups/${encodeURIComponent(gid)}/messages`);
+      const g = res.group;
+      active = {
+        kind: 'group',
+        id: g.id,
+        title: g.name,
+        subtitle: `${g.memberCount} member${g.memberCount === 1 ? '' : 's'}${g.cropFocus ? ` · ${g.cropFocus}` : ''}`,
+        scope: g.district === 'ALL' ? 'All Kerala' : [g.subDistrict, g.district].filter(Boolean).join(', '),
+      };
+      activeMessages = res.messages || [];
+      lastMsgAt = activeMessages.length ? activeMessages[activeMessages.length - 1].at : 0;
+      renderActiveWindow();
+      renderLeftList();
+      startPolling();
+      if (state.user) refreshCommunity().then(renderChrome);
+    } catch (err) { toast(err.message, true); }
+  };
+
+  const openConversation = async (cid) => {
+    if (!state.user) return openSignInModal('Sign in to view direct messages.');
+    stopPoll();
+    try {
+      const res = await api(`/community/conversations/${encodeURIComponent(cid)}/messages`);
+      const c = res.conversation;
+      active = {
+        kind: 'direct',
+        id: c.id,
+        other: c.other,
+        title: c.other.name,
+        subtitle: `${ROLE_LABEL[c.other.role] || c.other.role} · ${[c.other.subDistrict, c.other.district].filter(Boolean).join(', ')}`,
+        scope: c.other.district || '',
+      };
+      activeMessages = res.messages || [];
+      lastMsgAt = activeMessages.length ? activeMessages[activeMessages.length - 1].at : 0;
+      renderActiveWindow();
+      renderLeftList();
+      startPolling();
+      refreshCommunity().then(renderChrome);
+    } catch (err) { toast(err.message, true); }
+  };
+
+  const switchTab = (next) => {
+    tab = next;
+    container.querySelectorAll('#comm-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.ctab === next));
+    renderLeftList();
+  };
+
+  container.querySelector('#comm-tabs')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ctab]');
+    if (b) switchTab(b.dataset.ctab);
+  });
+
+  let qt;
+  container.querySelector('#comm-q')?.addEventListener('input', (e) => {
+    clearTimeout(qt);
+    searchQ = e.target.value.trim();
+    qt = setTimeout(() => loadLists(), 200);
+  });
+
+  container.querySelector('#comm-new-group')?.addEventListener('click', () => {
+    openNewGroupModal(async (g) => {
+      switchTab('groups');
+      await loadLists();
+      await openGroup(g.id);
+    });
+  });
+
+  listEl.addEventListener('click', async (e) => {
+    const gBtn = e.target.closest('[data-open-group]');
+    if (gBtn) return openGroup(gBtn.dataset.openGroup);
+    const cBtn = e.target.closest('[data-open-conv]');
+    if (cBtn) return openConversation(cBtn.dataset.openConv);
+    const dmBtn = e.target.closest('[data-dm-user]');
+    if (dmBtn) {
+      if (!state.user) return openSignInModal('Sign in to start a direct chat with this farmer.');
+      try {
+        const conv = await api('/community/conversations', { method: 'POST', body: { userId: dmBtn.dataset.dmUser } });
+        switchTab('chats');
+        await loadLists();
+        await openConversation(conv.id);
+      } catch (err) { toast(err.message, true); }
+    }
+  });
+
+  await loadLists();
+  // Auto-open the first farmer group on desktop so the hub feels alive immediately
+  if (window.innerWidth >= 768 && !active && groups.length) {
+    await openGroup(groups[0].id);
+  }
 }
 
 // ---------------- views ----------------
@@ -2274,70 +3007,26 @@ const communityViews = {
     await feedView($('#feed-host'));
   },
 
-  async reels(focusId) {
-    const res = await api('/videos?' + new URLSearchParams({
-      limit: '48',
-      ...prefsStore.queryParams(),
-      ...(state.user?.district && { boostDistrict: state.user.district }),
-    }));
-    const all = res.videos || [];
-    const shortsFirst = [
-      ...all.filter((v) => isShortVideo(v)),
-      ...all.filter((v) => !isShortVideo(v)),
-    ];
-    if (focusId) {
-      const idx = shortsFirst.findIndex((v) => v.videoId === focusId);
-      if (idx > 0) {
-        const [picked] = shortsFirst.splice(idx, 1);
-        shortsFirst.unshift(picked);
-      }
-    }
-    if (!shortsFirst.length) {
-      view.innerHTML = `<div class="empty card" style="margin:2rem auto;max-width:420px"><span class="big">${icon('reels')}</span>No Reels yet. Be the first to share a vertical farm video!<button type="button" class="btn small section" id="reel-add">${icon('plus')}Add Reel</button></div>`;
-      $('#reel-add')?.addEventListener('click', () => composeSheet(() => route(), { defaultMode: 'youtube' }));
+  async community(tab = 'groups') {
+    if (['forum', 'mentors', 'seeds', 'directory'].includes(tab)) {
+      const subTabs = [['groups', 'Chat & Groups', 'message'], ['forum', 'Forum Q&A', 'forum'], ['mentors', 'Mentors', 'mentor'], ['seeds', 'Seed Exchange', 'seed'], ['directory', 'Nearby', 'users']];
+      view.innerHTML = `<div class="page-head"><div><h1>Community</h1><p class="muted small">Ask officers &amp; experts, find nearby farmers, and swap seeds.</p></div></div>
+        <nav class="segmented" aria-label="Community sections">${subTabs.map(([k, l, ico]) => `<a href="#/community/${k}" class="${k === tab ? 'active' : ''}" ${k === tab ? 'aria-current="page"' : ''}>${icon(ico)}${l}</a>`).join('')}</nav>
+        <div id="ctab" class="section"></div>`;
+      const c = $('#ctab');
+      if (tab === 'mentors') await mentorsView(c);
+      else if (tab === 'seeds') await seedsView(c);
+      else if (tab === 'directory') await directoryView(c);
+      else await forumView(c);
       return;
     }
-    const videosMap = new Map(shortsFirst.map((v) => [v.videoId, v]));
-    view.innerHTML = `<div class="reels-shell">
-      <div class="reels-top-bar">
-        <span class="reels-title">${icon('reels')}Reels</span>
-        <button type="button" class="btn small" id="reel-create-btn">${icon('plus')}Post Reel</button>
-      </div>
-      <div class="reels-feed" id="reels-feed" aria-label="Reels vertical feed">
-        ${shortsFirst.map(reelSlideHtml).join('')}
-      </div>
-    </div>`;
-    const feedEl = $('#reels-feed');
-    const ctl = bindNativePlayers(feedEl, { threshold: 0.6, root: feedEl, videosMap });
-    ctl.observeAll();
-    const firstSlide = feedEl.querySelector('.reel-slide');
-    if (firstSlide) ctl.activateCard(firstSlide);
-    $('#reel-create-btn')?.addEventListener('click', () => composeSheet(() => route(), { defaultMode: 'youtube' }));
-  },
-
-  async community(tab = 'forum') {
-    const tabs = [['forum', 'Forum Q&A', 'forum'], ['mentors', 'Mentors', 'mentor'], ['seeds', 'Seed Exchange', 'seed'], ['directory', 'Nearby', 'users']];
-    if (!tabs.some(([k]) => k === tab)) tab = 'forum';
-    const badge = state.community.attention || 0;
-    view.innerHTML = `<div class="page-head"><div><h1>Community &amp; Forum</h1><p class="muted small">Ask officers &amp; experts, find nearby farmers, and swap seeds.</p></div>
-      ${isFarmer() ? `<a class="icon-btn boxed" href="#/messages" aria-label="Messages${badge ? `, ${badge} new` : ''}">${icon('message')}${badge ? `<span class="dot">${badge}</span>` : ''}</a>` : ''}</div>
-      <nav class="segmented" aria-label="Community sections">${tabs.map(([k, l, ico]) => `<a href="#/community/${k}" class="${k === tab ? 'active' : ''}" ${k === tab ? 'aria-current="page"' : ''}>${icon(ico)}${l}</a>`).join('')}</nav>
-      <div id="ctab" class="section"></div>`;
-    const c = $('#ctab');
-    if (tab === 'mentors') await mentorsView(c);
-    else if (tab === 'seeds') await seedsView(c);
-    else if (tab === 'directory') await directoryView(c);
-    else await forumView(c);
+    await communityChatHub(view, tab);
   },
 
   async messages(id) {
     if (!state.user) return (location.hash = '#/login');
-    if (!['farmer', 'mentor', 'officer'].includes(state.user.role)) { view.innerHTML = '<div class="empty card">Messages are for farmer, mentor, and officer accounts.</div>'; return; }
     if (id) return threadView(id);
-    const threads = await api('/threads');
-    view.innerHTML = `<div class="page-head"><div><a class="btn secondary small" href="#/community">${icon('back')}Community</a><h1 class="section">Messages</h1>
-      <p class="muted small">Mentorship and seed exchange conversations.</p></div></div>
-      <div class="list">${threads.length ? threads.map(threadRow).join('') : `<div class="empty card"><span class="big">${icon('message')}</span>No conversations yet. Request a mentor or some seeds to start one.</div>`}</div>`;
+    await communityChatHub(view, 'chats');
   },
 
   async farmer(id) {
@@ -2354,12 +3043,19 @@ const communityViews = {
       ${p.crops.length ? `<div class="row tags">${cropChips(p.crops)}</div>` : ''}
       ${p.bio ? `<p class="prof-bio"${ml(p.bio)}>${esc(p.bio)}</p>` : ''}
       ${p.mentor ? `<div class="mentor-strip">${icon('mentor')}<span>Mentoring${p.mentor.topics.length ? `: <span${ml(p.mentor.topics.join())}>${esc(p.mentor.topics.join(', '))}</span>` : ''}</span></div>` : ''}
-      <div class="actions">${own ? `<button class="btn small" id="prof-new-vid">${icon('plus')}New Video / Post</button><button class="btn secondary small" id="editp">${icon('edit')}Edit profile</button>` : ''}
-        ${!own && p.mentor && isFarmer() ? `<button class="btn small" id="reqm">${icon('mentor')}Request mentor</button>` : ''}</div></article>
-      <nav class="ig-tabs section" id="ptabs">${[['posts', 'Posts', 'feed'], ['reels', 'Reels', 'reels'], ...(own ? [['saved', 'Saved', 'bookmark']] : []), ['produce', 'Listings', 'market'], ['seeds', 'Seeds', 'seed']].map(([k, l, ico]) => `<button data-t="${k}" class="${k === tab ? 'active' : ''}">${icon(ico)}${l}</button>`).join('')}</nav>
+      <div class="actions">${own ? `<button class="btn small" id="prof-new-vid">${icon('plus')}New Video / Post</button><button class="btn secondary small" id="editp">${icon('edit')}Edit profile</button>` : `<button class="btn small" id="prof-msg">${icon('message')}Message</button>`}
+        ${!own && p.mentor && isFarmer() ? `<button class="btn secondary small" id="reqm">${icon('mentor')}Request mentor</button>` : ''}</div></article>
+      <nav class="ig-tabs section" id="ptabs">${[['posts', 'Posts', 'feed'], ...(own ? [['saved', 'Saved', 'bookmark']] : []), ['produce', 'Listings', 'market'], ['seeds', 'Seeds', 'seed']].map(([k, l, ico]) => `<button data-t="${k}" class="${k === tab ? 'active' : ''}">${icon(ico)}${l}</button>`).join('')}</nav>
       <div id="ptab" class="section"></div>`;
     $('#editp')?.addEventListener('click', () => editProfileSheet(() => route()));
-    $('#prof-new-vid')?.addEventListener('click', () => composeSheet(() => show(), { defaultMode: canPostFeed() ? 'post' : 'youtube' }));
+    $('#prof-new-vid')?.addEventListener('click', () => composeSheet(() => show()));
+    $('#prof-msg')?.addEventListener('click', async () => {
+      if (!state.user) return openSignInModal('Sign in to message this farmer.');
+      try {
+        await api('/community/conversations', { method: 'POST', body: { userId: p.id } });
+        location.hash = '#/community/chats';
+      } catch (err) { toast(err.message, true); }
+    });
     $('#reqm')?.addEventListener('click', async () => {
       const m = (await api('/mentors')).find((x) => x.id === p.id);
       if (!m) return toast('This mentor is not taking mentees right now', true);
@@ -2368,7 +3064,7 @@ const communityViews = {
     });
     const show = async () => {
       const c = $('#ptab');
-      if (tab === 'posts' || tab === 'reels' || tab === 'saved') {
+      if (tab === 'posts' || tab === 'saved') {
         await renderProfileMediaGrid(c, { userId: p.id, tab, isOwn: own });
       } else if (tab === 'seeds') {
         await seedsView(c, { owner: p.id });

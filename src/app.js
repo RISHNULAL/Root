@@ -7,7 +7,8 @@ const path = require('path');
 const crypto = require('crypto');
 const { Blockchain, createWallet, signTransaction, sha256 } = require('./blockchain');
 const { createRazorpay } = require('./razorpay');
-const { Store } = require('./store');
+const { Store, DEFAULT_ADMIN_EMAIL, DEFAULT_ADMIN_PASSWORD } = require('./store');
+const { ensureAuthUser, insertAuditLog } = require('./supabase-admin-sync');
 const knowledge = require('./knowledge');
 const { registerCommunity, matches, parseYouTubeId, VETERAN_YEARS } = require('./community');
 const { registerVideos, INTEREST_FIELDS } = require('./videos');
@@ -18,7 +19,10 @@ const MIME = {
   '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png',
   '.webmanifest': 'application/manifest+json', '.mp4': 'video/mp4', '.webm': 'video/webm',
 };
-const ROLES = ['farmer', 'consumer', 'officer', 'mentor', 'vendor', 'developer'];
+const ROLES = ['user', 'admin', 'farmer', 'consumer', 'officer', 'mentor', 'vendor', 'developer'];
+const tierOf = (role) => (['admin', 'developer'].includes(role) ? 'admin' : role === 'officer' ? 'officer' : 'user');
+const isAdmin = (u) => Boolean(u && ['admin', 'developer'].includes(u.role));
+const isOfficerOrAdmin = (u) => Boolean(u && ['officer', 'admin', 'developer'].includes(u.role));
 const CATEGORIES = ['Fruits', 'Vegetables', 'Grains', 'Seeds', 'Agri-Rentals', 'Spices', 'Dairy', 'Other'];
 const NOTICE_TYPES = ['scheme', 'alert', 'update'];
 const STARTER_CREDIT = 1000;
@@ -60,17 +64,94 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     if (!token) return null;
     const [uid, exp, sig] = token.split('.');
     if (!sig || sign(`${uid}.${exp}`) !== sig || Number(exp) < Date.now()) return null;
-    return db.users.find((u) => u.id === uid) || null;
+    const u = db.users.find((x) => x.id === uid) || null;
+    if (u && (u.suspended || u.account_status === 'suspended')) return null;
+    return u;
   };
   const wallet = (u) => ({ address: u.address, publicKey: u.publicKey, privateKey: u.privateKey });
-  const publicUser = (u) => ({
-    id: u.id, name: u.name, email: u.email, role: u.role, district: u.district,
-    subDistrict: u.subDistrict || '', place: u.place || '',
-    farmName: u.farmName || '', address: u.address, balance: chain.balanceOf(u.address),
-    yearsFarming: u.yearsFarming ?? null, crops: u.crops || [], interests: u.interests || [], bio: u.bio || '',
-    veteran: u.role === 'farmer' && Number(u.yearsFarming) >= VETERAN_YEARS,
-    isMentor: u.role === 'mentor' || (u.role === 'farmer' && Number(u.yearsFarming) >= VETERAN_YEARS),
-  });
+  const publicUser = (u) => {
+    const panchayath = u.panchayath || u.subDistrict || '';
+    const is_mentor = Boolean(u.is_mentor || u.role === 'mentor' || (u.role === 'farmer' && Number(u.yearsFarming) >= VETERAN_YEARS));
+    const suspended = Boolean(u.suspended || u.account_status === 'suspended');
+    return {
+      id: u.id, name: u.name, email: u.email, role: u.role, tier: tierOf(u.role), district: u.district,
+      subDistrict: panchayath, panchayath, place: u.place || '',
+      farmName: u.farmName || '', address: u.address, balance: chain.balanceOf(u.address),
+      yearsFarming: u.yearsFarming ?? null, crops: u.crops || [], interests: u.interests || [], bio: u.bio || '',
+      veteran: u.role === 'farmer' && Number(u.yearsFarming) >= VETERAN_YEARS,
+      is_mentor,
+      mentor_scope: is_mentor ? (u.mentor_scope || (u.role === 'mentor' ? 'district' : 'panchayath')) : null,
+      mentor_specialty: u.mentor_specialty || '',
+      isMentor: is_mentor,
+      suspended,
+      account_status: suspended ? 'suspended' : 'active',
+      createdAt: u.createdAt || null,
+    };
+  };
+
+  // Ensure default Developer / Admin account exists when running against a persistent dataDir.
+  if (dataDir) {
+    const adminEmail = String(DEFAULT_ADMIN_EMAIL).trim().toLowerCase();
+    const existingAdmin = db.users.find((u) => String(u.email || '').toLowerCase() === adminEmail);
+    if (!existingAdmin) {
+      const w = createWallet();
+      db.users.push({
+        id: id(),
+        name: 'Surya Admin',
+        email: adminEmail,
+        role: 'admin',
+        district: 'Ernakulam',
+        subDistrict: 'Kochi',
+        panchayath: 'Kochi',
+        place: 'HQ',
+        farmName: '',
+        is_mentor: false,
+        mentor_scope: null,
+        mentor_specialty: '',
+        suspended: false,
+        account_status: 'active',
+        password: hashPassword(DEFAULT_ADMIN_PASSWORD),
+        createdAt: Date.now(),
+        ...w,
+      });
+      db.save();
+    } else if (existingAdmin.role !== 'admin' || existingAdmin.suspended || existingAdmin.account_status === 'suspended' || !checkPassword(DEFAULT_ADMIN_PASSWORD, existingAdmin.password)) {
+      existingAdmin.role = 'admin';
+      existingAdmin.suspended = false;
+      existingAdmin.account_status = 'active';
+      existingAdmin.password = hashPassword(DEFAULT_ADMIN_PASSWORD);
+      db.save();
+    }
+  }
+
+  const requireAdmin = (user) => {
+    if (!user) throw new HttpError(401, 'Please sign in');
+    if (user.role !== 'admin') throw new HttpError(403, 'Forbidden: Admin access required');
+  };
+
+  const logAudit = (actor, action, targetTable, targetId, metadata = {}) => {
+    const entry = {
+      id: `aud_${id()}`,
+      actorId: actor?.id || null,
+      actorName: actor?.name || 'System',
+      actorEmail: actor?.email || '',
+      action: String(action),
+      targetTable: String(targetTable || ''),
+      targetId: String(targetId || ''),
+      metadata: metadata || {},
+      createdAt: Date.now(),
+    };
+    db.audit_logs.unshift(entry);
+    if (db.audit_logs.length > 500) db.audit_logs.length = 500;
+    insertAuditLog({
+      actorId: actor?.supabaseId || null,
+      action: entry.action,
+      targetTable: entry.targetTable,
+      targetId: entry.targetId,
+      metadata: { ...entry.metadata, actorEmail: entry.actorEmail, actorName: entry.actorName },
+    }).catch(() => {});
+    return entry;
+  };
   const userName = (uid) => (db.users.find((u) => u.id === uid) || {}).name;
 
   // Text is stored NFC-normalised (Malayalam and other Indic input can arrive decomposed);
@@ -115,28 +196,33 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
   };
 
   route('POST', '/api/register', ({ body }) => {
-    const role = str(body.role, 'Role');
+    const role = body.role ? str(body.role, 'Role') : 'user';
     if (!ROLES.includes(role)) throw new HttpError(400, 'Unknown role');
     if (role === 'officer' && body.officerCode !== officerCode) throw new HttpError(403, 'Invalid Krishibhavan officer code');
-    if (role === 'developer' && body.developerCode !== developerCode) throw new HttpError(403, 'Invalid developer access code');
+    if (['developer', 'admin'].includes(role) && body.developerCode !== developerCode) throw new HttpError(403, 'Invalid developer access code');
     const email = str(body.email, 'Email').toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new HttpError(400, 'Enter a valid email');
     if (db.users.some((u) => u.email === email)) throw new HttpError(409, 'An account with this email already exists');
     const password = str(body.password, 'Password', { normalize: false });
     if (password.length < 6) throw new HttpError(400, 'Password must be at least 6 characters');
     const w = createWallet();
+    const panchayathVal = str(body.panchayath ?? body.subDistrict ?? '', 'Panchayath / Sub-District', { max: 80, required: false });
     const user = {
       id: id(), name: str(body.name, 'Name', { max: 80 }), email, role,
       district: str(body.district, 'District', { max: 60 }),
-      subDistrict: str(body.subDistrict, 'Sub-District', { max: 80, required: false }),
+      subDistrict: panchayathVal,
+      panchayath: panchayathVal,
       place: str(body.place, 'Place', { max: 100, required: false }),
-      farmName: ['farmer', 'vendor', 'mentor'].includes(role) ? str(body.farmName, 'Farm / Store name', { max: 80, required: false }) : '',
+      farmName: ['user', 'farmer', 'vendor', 'mentor'].includes(role) ? str(body.farmName, 'Farm / Store name', { max: 80, required: false }) : '',
+      is_mentor: role === 'mentor',
+      mentor_scope: role === 'mentor' ? 'district' : null,
+      mentor_specialty: '',
       password: hashPassword(password), createdAt: Date.now(), ...w,
     };
     community.applyProfile(user, body);
     db.users.push(user);
     db.save();
-    if (role === 'consumer' && !razorpay) {
+    if (['consumer', 'user'].includes(role) && !razorpay) {
       chain.commit([signTransaction({ type: 'FAUCET', data: { to: user.address, amount: STARTER_CREDIT, reason: 'Welcome credit' } })]);
     }
     return { status: 201, body: { token: issueToken(user.id), user: publicUser(user) } };
@@ -146,6 +232,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     const email = str(body.email, 'Email').toLowerCase();
     const user = db.users.find((u) => u.email === email);
     if (!user || !checkPassword(String(body.password || ''), user.password)) throw new HttpError(401, 'Wrong email or password');
+    if (user.suspended || user.account_status === 'suspended') throw new HttpError(403, 'Your account has been suspended. Please contact an administrator.');
     let changed = false;
     const d = str(body.district, 'District', { max: 60, required: false });
     const sd = str(body.subDistrict, 'Sub-District', { max: 80, required: false });
@@ -182,13 +269,22 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     };
   };
 
-  route('GET', '/api/products', ({ query }) => {
+  const normalizeImageUrl = (raw) => {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    if (s.startsWith('/uploads/') && !s.includes('..')) return s;
+    if (/^https?:\/\//i.test(s)) return s.slice(0, 500);
+    return '';
+  };
+
+  const listProductsHandler = ({ query }) => {
     const q = query.get('q') || '';
     const cat = query.get('category');
     const district = query.get('district');
     const subDistrict = query.get('subDistrict');
     const seedsCorner = query.get('seedsCorner') === '1';
     const farmerId = query.get('farmer');
+    const sort = String(query.get('sort') || 'newest').toLowerCase();
     const list = db.products
       .filter((p) => (farmerId ? p.farmerId === farmerId : p.active && p.stock > 0))
       .filter((p) => !cat || p.category === cat)
@@ -201,34 +297,52 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
         return true;
       })
       .filter((p) => matches(q, p.name, p.description, p.district, p.subDistrict || '', userName(p.farmerId) || ''))
-      .sort((a, b) => b.createdAt - a.createdAt)
+      .sort((a, b) => {
+        if (sort === 'price_asc') return a.price - b.price;
+        if (sort === 'price_desc') return b.price - a.price;
+        return b.createdAt - a.createdAt;
+      })
       .map(productView);
     return { body: list };
-  });
+  };
+
+  route('GET', '/api/products', listProductsHandler);
+  route('GET', '/api/listings', listProductsHandler);
 
   route('GET', '/api/products/:id', ({ params }) => {
     const p = db.products.find((x) => x.id === params.id);
     if (!p) throw new HttpError(404, 'Product not found');
     return { body: productView(p) };
   });
+  route('GET', '/api/listings/:id', ({ params }) => {
+    const p = db.products.find((x) => x.id === params.id);
+    if (!p) throw new HttpError(404, 'Product not found');
+    return { body: productView(p) };
+  });
 
-  route('POST', '/api/products', ({ user, body }) => {
-    need(user, 'farmer', 'vendor');
+  const createListingHandler = ({ user, body }) => {
+    need(user, 'user', 'farmer', 'vendor', 'mentor');
     const category = str(body.category, 'Category');
     if (!CATEGORIES.includes(category)) throw new HttpError(400, 'Unknown category');
-    const photos = community.takePhotos(user, body.photos, 4);
+    const rawPhotos = Array.isArray(body.photos) ? body.photos : [];
+    const uploaded = rawPhotos.filter((u) => typeof u === 'string' && db.uploads.some((x) => x.url === u && x.ownerId === user.id && !x.used));
+    const photos = uploaded.length ? community.takePhotos(user, uploaded, 4) : [];
+    const extImg = normalizeImageUrl(body.imageUrl);
+    if (extImg && !photos.includes(extImg)) photos.unshift(extImg);
     const ytRaw = str(body.youtubeUrl, 'YouTube URL', { max: 300, required: false });
     const youtubeId = ytRaw ? parseYouTubeId(ytRaw) : null;
     if (ytRaw && !youtubeId) throw new HttpError(400, 'Enter a valid YouTube link');
     const p = {
-      id: id(), farmerId: user.id, name: str(body.name, 'Name', { max: 80 }), category,
+      id: id(), farmerId: user.id, name: str(body.name || body.title, 'Title', { max: 80 }), category,
       description: str(body.description, 'Description', { max: 600, required: false }),
-      unit: str(body.unit, 'Unit', { max: 20 }), price: num(body.price, 'Price', { min: 0.01 }),
+      unit: str(body.unit || 'kg', 'Unit', { max: 20 }), price: num(body.price, 'Price', { min: 0.01 }),
       stock: num(body.stock, 'Stock', { min: 0 }), harvestDate: harvestDate(body.harvestDate),
-      organic: Boolean(body.organic), photos,
+      organic: Boolean(body.organic), photos: photos.slice(0, 4),
       ...(youtubeId && { youtubeUrl: `https://www.youtube.com/watch?v=${youtubeId}`, youtubeId }),
-      district: user.district, subDistrict: user.subDistrict || '', place: user.place || '',
-      active: true, createdAt: Date.now(),
+      district: str(body.district || user.district, 'District', { max: 60 }),
+      subDistrict: str(body.subDistrict ?? user.subDistrict ?? '', 'Sub-District', { max: 80, required: false }),
+      place: str(body.place ?? user.place ?? '', 'Place', { max: 100, required: false }),
+      active: body.active !== undefined ? Boolean(body.active) : true, createdAt: Date.now(),
     };
     const block = chain.commit([signTransaction({ type: 'PRODUCT_LISTED', data: {
       productId: p.id, name: p.name, category: p.category, unit: p.unit, price: p.price,
@@ -238,15 +352,37 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     db.products.push(p);
     db.save();
     return { status: 201, body: productView(p) };
-  });
+  };
+  route('POST', '/api/products', createListingHandler);
+  route('POST', '/api/listings', createListingHandler);
 
-  route('PATCH', '/api/products/:id', ({ user, body, params }) => {
-    need(user, 'farmer', 'vendor');
+  const updateListingHandler = ({ user, body, params }) => {
+    need(user, 'user', 'farmer', 'vendor', 'mentor');
     const p = db.products.find((x) => x.id === params.id && x.farmerId === user.id);
     if (!p) throw new HttpError(404, 'Product not found');
+    const prevPrice = p.price;
+    if (body.name !== undefined || body.title !== undefined) p.name = str(body.name ?? body.title, 'Title', { max: 80 });
+    if (body.category !== undefined) {
+      const cat = str(body.category, 'Category');
+      if (!CATEGORIES.includes(cat)) throw new HttpError(400, 'Unknown category');
+      p.category = cat;
+    }
+    if (body.unit !== undefined) p.unit = str(body.unit, 'Unit', { max: 20 });
+    if (body.description !== undefined) p.description = str(body.description, 'Description', { max: 600, required: false });
+    if (body.district !== undefined) p.district = str(body.district, 'District', { max: 60 });
+    if (body.subDistrict !== undefined) p.subDistrict = str(body.subDistrict, 'Sub-District', { max: 80, required: false });
+    if (body.organic !== undefined) p.organic = Boolean(body.organic);
     if (body.price !== undefined) p.price = num(body.price, 'Price', { min: 0.01 });
     if (body.stock !== undefined) p.stock = num(body.stock, 'Stock', { min: 0 });
     if (body.active !== undefined) p.active = Boolean(body.active);
+    if (Array.isArray(body.photos) && body.photos.length) {
+      const fresh = community.takePhotos(user, body.photos.filter((u) => db.uploads.some((x) => x.url === u && x.ownerId === user.id && !x.used)), 4);
+      p.photos = [...(p.photos || []), ...fresh].slice(0, 4);
+    }
+    if (body.imageUrl !== undefined) {
+      const extImg = normalizeImageUrl(body.imageUrl);
+      if (extImg) p.photos = [extImg, ...(p.photos || []).filter((u) => u !== extImg)].slice(0, 4);
+    }
     if (body.youtubeUrl !== undefined) {
       const ytRaw = str(body.youtubeUrl, 'YouTube URL', { max: 300, required: false });
       const youtubeId = ytRaw ? parseYouTubeId(ytRaw) : null;
@@ -255,7 +391,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
       else { delete p.youtubeUrl; delete p.youtubeId; }
     }
     const newHarvest = body.harvestDate === undefined ? p.harvestDate : harvestDate(body.harvestDate);
-    if (body.price !== undefined) {
+    if (body.price !== undefined && p.price !== prevPrice) {
       chain.commit([signTransaction({ type: 'PRICE_UPDATED', data: { productId: p.id, price: p.price } }, wallet(user))]);
     }
     if (newHarvest !== (p.harvestDate || '')) {
@@ -264,13 +400,63 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     }
     db.save();
     return { body: productView(p) };
-  });
+  };
+  route('PATCH', '/api/products/:id', updateListingHandler);
+  route('PUT', '/api/listings/:id', updateListingHandler);
+  route('PATCH', '/api/listings/:id', updateListingHandler);
 
-  // ----- orders (escrow on chain; paid by Razorpay or demo wallet) -----
-  const orderView = (o) => ({ ...o, buyerName: userName(o.buyerId), farmerName: userName(o.farmerId) });
+  const deleteListingHandler = ({ user, params }) => {
+    need(user);
+    const idx = db.products.findIndex((x) => x.id === params.id);
+    if (idx === -1) throw new HttpError(404, 'Product not found');
+    const p = db.products[idx];
+    if (p.farmerId !== user.id && !['officer', 'developer'].includes(user.role)) {
+      throw new HttpError(403, 'You can only delete your own listings');
+    }
+    db.products.splice(idx, 1);
+    db.save();
+    return { body: { ok: true } };
+  };
+  route('DELETE', '/api/products/:id', deleteListingHandler);
+  route('DELETE', '/api/listings/:id', deleteListingHandler);
+
+  // ----- orders (escrow on chain; paid by Razorpay, demo wallet, or COD) -----
+  const pushNotif = (userId, title, body, orderId = '') => {
+    if (!userId) return;
+    db.notifications.unshift({ id: id(), userId, title, body, orderId, read: false, at: Date.now() });
+    if (db.notifications.length > 500) db.notifications.length = 500;
+  };
+  const pushHistory = (orderId, status, note, byUser) => {
+    db.order_status_history.push({ orderId, status, note: note || '', by: byUser?.name || 'System', at: Date.now() });
+  };
+  const orderView = (o) => {
+    const items = db.order_items.filter((it) => it.orderId === o.id);
+    const statusHistory = db.order_status_history.filter((h) => h.orderId === o.id).sort((a, b) => a.at - b.at);
+    const payment = db.payments.find((p) => p.orderId === o.id) || null;
+    const seller = db.users.find((u) => u.id === o.farmerId);
+    return {
+      ...o,
+      orderId: o.id,
+      buyerName: o.buyerFullName || userName(o.buyerId),
+      farmerName: userName(o.farmerId),
+      sellerDistrict: seller?.district || '',
+      sellerSubDistrict: seller?.subDistrict || '',
+      items: items.length ? items : [{ productId: o.productId, productName: o.productName, unit: o.unit, price: o.price, quantity: o.quantity, lineTotal: o.total }],
+      statusHistory,
+      payment,
+    };
+  };
   const restock = (o) => {
-    const p = db.products.find((x) => x.id === o.productId);
-    if (p) p.stock = Math.round((p.stock + o.quantity) * 100) / 100;
+    const items = db.order_items.filter((it) => it.orderId === o.id);
+    if (items.length) {
+      for (const it of items) {
+        const p = db.products.find((x) => x.id === it.productId);
+        if (p) p.stock = Math.round((p.stock + it.quantity) * 100) / 100;
+      }
+    } else {
+      const p = db.products.find((x) => x.id === o.productId);
+      if (p) p.stock = Math.round((p.stock + o.quantity) * 100) / 100;
+    }
   };
   const record = (o, tx) => {
     const block = chain.commit([tx]);
@@ -292,7 +478,6 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
   const markPaid = (o, paymentId, method) => {
     if (o.status !== 'PENDING_PAYMENT' && o.status !== 'EXPIRED') return o;
     if (o.status === 'EXPIRED') {
-      // Paid just after expiry: take the stock back if it is still there.
       const p = db.products.find((x) => x.id === o.productId);
       if (p) p.stock = Math.round((p.stock - o.quantity) * 100) / 100;
     }
@@ -302,63 +487,205 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
       orderId: o.id, productId: o.productId, quantity: o.quantity, price: o.price, total: o.total,
       buyer: buyer.address, seller: farmer.address, gateway: 'razorpay', paymentRef: sha256(paymentId).slice(0, 16),
     } }));
-    Object.assign(o, { status: 'PLACED', paymentId, paymentMethod: method || null, paidAt: Date.now() });
+    Object.assign(o, { status: 'PLACED', paymentId, paymentMethod: method || 'razorpay', paidAt: Date.now() });
+    const pay = db.payments.find((p) => p.orderId === o.id);
+    if (pay) Object.assign(pay, { status: 'HELD_ESCROW', ref: paymentId, updatedAt: Date.now() });
+    pushHistory(o.id, 'PLACED', 'Payment captured & held in escrow', buyer);
+    pushNotif(o.farmerId, 'New paid order', `${buyer.name} ordered ${o.productName} (${o.total}).`, o.id);
     db.save();
     return o;
   };
 
   route('GET', '/api/orders', ({ user }) => {
-    need(user, 'farmer', 'vendor', 'consumer');
+    need(user, 'user', 'farmer', 'vendor', 'consumer');
     sweepPending();
     const list = ['farmer', 'vendor'].includes(user.role)
       ? db.orders.filter((o) => o.farmerId === user.id && !['PENDING_PAYMENT', 'EXPIRED', 'CANCELLED'].includes(o.status))
-      : db.orders.filter((o) => o.buyerId === user.id && !['EXPIRED', 'CANCELLED'].includes(o.status));
+      : user.role === 'user'
+        ? db.orders.filter((o) => (o.buyerId === user.id || o.farmerId === user.id) && !['EXPIRED', 'CANCELLED'].includes(o.status))
+        : db.orders.filter((o) => o.buyerId === user.id && !['EXPIRED', 'CANCELLED'].includes(o.status));
     return { body: list.sort((a, b) => b.createdAt - a.createdAt).map(orderView) };
   });
 
-  route('POST', '/api/orders', async ({ user, body }) => {
-    need(user, 'consumer');
+  route('GET', '/api/orders/buyer', ({ user }) => {
+    need(user);
     sweepPending();
-    const p = db.products.find((x) => x.id === body.productId && x.active);
-    if (!p) throw new HttpError(404, 'Product not available');
-    const qty = wholeUnits(p.unit) ? num(body.quantity, 'Quantity', { min: 1, integer: true }) : num(body.quantity, 'Quantity', { min: 0.01 });
-    if (qty > p.stock) throw new HttpError(400, `Only ${p.stock} ${p.unit} in stock`);
-    const total = Math.round(qty * p.price * 100) / 100;
-    if (razorpay && total < 1) throw new HttpError(400, 'Minimum order value is ₹1');
-    const farmer = db.users.find((u) => u.id === p.farmerId);
+    const list = db.orders
+      .filter((o) => o.buyerId === user.id && !['EXPIRED', 'CANCELLED'].includes(o.status))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(orderView);
+    return { body: list };
+  });
+
+  route('GET', '/api/orders/seller', ({ user }) => {
+    need(user, 'user', 'farmer', 'vendor', 'mentor');
+    sweepPending();
+    const list = db.orders
+      .filter((o) => o.farmerId === user.id && !['PENDING_PAYMENT', 'EXPIRED', 'CANCELLED'].includes(o.status))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(orderView);
+    const totalSales = Math.round(list.filter((o) => o.status === 'DELIVERED').reduce((s, o) => s + o.total, 0) * 100) / 100;
+    const pendingOrders = list.filter((o) => ['PLACED', 'PENDING', 'CONFIRMED', 'PACKED'].includes(o.status)).length;
+    const completedOrders = list.filter((o) => o.status === 'DELIVERED').length;
+    const activeListings = db.products.filter((p) => p.farmerId === user.id && p.active && p.stock > 0).length;
+    return {
+      body: {
+        orders: list,
+        summary: { totalSales, activeListings, pendingOrders, completedOrders },
+      },
+    };
+  });
+
+  route('POST', '/api/orders', async ({ user, body }) => {
+    need(user);
+    sweepPending();
+    const rawItems = Array.isArray(body.items) && body.items.length
+      ? body.items
+      : [{ productId: body.productId, quantity: body.quantity }];
+    const parsedItems = [];
+    for (const row of rawItems) {
+      const p = db.products.find((x) => x.id === row.productId && x.active);
+      if (!p) throw new HttpError(404, 'One or more products are no longer available');
+      if (p.farmerId === user.id) throw new HttpError(400, `You cannot buy your own listing (${p.name})`);
+      const qty = wholeUnits(p.unit) ? num(row.quantity, 'Quantity', { min: 1, integer: true }) : num(row.quantity, 'Quantity', { min: 0.01 });
+      if (qty > p.stock) throw new HttpError(400, `Only ${p.stock} ${p.unit} of ${p.name} in stock`);
+      parsedItems.push({ p, qty, lineTotal: Math.round(qty * p.price * 100) / 100 });
+    }
+    const deliveryFee = body.deliveryFee !== undefined ? Math.max(0, Number(body.deliveryFee) || 0) : 0;
+    const subtotal = Math.round(parsedItems.reduce((s, it) => s + it.lineTotal, 0) * 100) / 100;
+    const total = Math.round((subtotal + deliveryFee) * 100) / 100;
+    const requestedMethod = String(body.paymentMethod || (razorpay ? 'online' : 'wallet')).toLowerCase();
+    const isCOD = requestedMethod === 'cod';
+    if (razorpay && !isCOD && total < 1) throw new HttpError(400, 'Minimum order value is ₹1');
+
+    const first = parsedItems[0];
+    const farmer = db.users.find((u) => u.id === first.p.farmerId);
+    const fullAddr = [body.deliveryAddress, body.subDistrict, body.district].filter(Boolean).join(', ');
     const o = {
-      id: id(), productId: p.id, productName: p.name, unit: p.unit, price: p.price, quantity: qty, total,
-      buyerId: user.id, farmerId: farmer.id, deliveryAddress: str(body.deliveryAddress, 'Delivery address', { max: 300 }),
+      id: id(),
+      productId: first.p.id,
+      productName: parsedItems.length > 1 ? `${first.p.name} + ${parsedItems.length - 1} more` : first.p.name,
+      unit: first.p.unit,
+      price: first.p.price,
+      quantity: first.qty,
+      subtotal,
+      deliveryFee,
+      total,
+      buyerId: user.id,
+      buyerFullName: str(body.fullName || user.name, 'Full name', { max: 80 }),
+      farmerId: farmer.id,
+      deliveryAddress: str(fullAddr || body.deliveryAddress, 'Delivery address', { max: 350 }),
+      district: str(body.district || '', 'District', { max: 60, required: false }),
+      subDistrict: str(body.subDistrict || '', 'Sub-District', { max: 80, required: false }),
       phone: str(body.phone, 'Phone', { max: 20, required: false }),
-      status: razorpay ? 'PENDING_PAYMENT' : 'PLACED', createdAt: Date.now(), txs: [],
+      paymentMethod: isCOD ? 'COD' : (razorpay ? 'ESCROW' : 'WALLET'),
+      status: isCOD ? 'PLACED' : (razorpay ? 'PENDING_PAYMENT' : 'PLACED'),
+      createdAt: Date.now(),
+      txs: [],
     };
 
-    if (razorpay) {
-      const rz = await razorpay.createOrder({ amount: total, receipt: o.id, notes: { orderId: o.id, product: p.name.slice(0, 200) } });
+    if (!isCOD && razorpay) {
+      const rz = await razorpay.createOrder({ amount: total, receipt: o.id, notes: { orderId: o.id, product: o.productName.slice(0, 200) } });
       o.rzpOrderId = rz.id;
-      p.stock = Math.round((p.stock - qty) * 100) / 100;
+      for (const it of parsedItems) {
+        it.p.stock = Math.round((it.p.stock - it.qty) * 100) / 100;
+        db.order_items.push({ id: id(), orderId: o.id, productId: it.p.id, productName: it.p.name, unit: it.p.unit, price: it.p.price, quantity: it.qty, lineTotal: it.lineTotal, sellerId: it.p.farmerId });
+      }
+      db.payments.push({ id: id(), orderId: o.id, method: 'escrow', amount: total, status: 'PENDING', ref: rz.id, at: Date.now() });
+      pushHistory(o.id, 'PENDING_PAYMENT', 'Awaiting Razorpay payment', user);
       db.orders.push(o);
       db.save();
       return { status: 201, body: { ...orderView(o), checkout: {
         key: razorpay.keyId, order_id: rz.id, amount: rz.amount, currency: 'INR',
-        name: 'root', description: `${p.name} × ${qty} ${p.unit}`,
-        prefill: { name: user.name, email: user.email, contact: o.phone },
+        name: 'root', description: `${o.productName} (${parsedItems.length} item${parsedItems.length === 1 ? '' : 's'})`,
+        prefill: { name: o.buyerFullName, email: user.email, contact: o.phone },
       } } };
     }
 
-    if (chain.balanceOf(user.address) < total) throw new HttpError(400, 'Insufficient wallet balance');
-    record(o, signTransaction({ type: 'ORDER_PLACED', data: {
-      orderId: o.id, productId: p.id, quantity: qty, price: p.price, total, seller: farmer.address,
-    } }, wallet(user)));
-    p.stock = Math.round((p.stock - qty) * 100) / 100;
+    if (!isCOD) {
+      if (chain.balanceOf(user.address) < total) throw new HttpError(400, 'Insufficient wallet balance');
+      record(o, signTransaction({ type: 'ORDER_PLACED', data: {
+        orderId: o.id, productId: first.p.id, quantity: first.qty, price: first.p.price, total, seller: farmer.address,
+      } }, wallet(user)));
+    } else {
+      // COD order still gets a verified provenance record on the ledger (no wallet debit).
+      const block = chain.commit([signTransaction({ type: 'ORDER_PLACED_COD', data: {
+        orderId: o.id, productId: first.p.id, quantity: first.qty, total, seller: farmer.address, paymentMethod: 'COD',
+      } }, wallet(user))]);
+      o.txs.push({ type: 'ORDER_PLACED_COD', id: block.transactions[0].id, block: block.index });
+    }
+
+    for (const it of parsedItems) {
+      it.p.stock = Math.round((it.p.stock - it.qty) * 100) / 100;
+      db.order_items.push({ id: id(), orderId: o.id, productId: it.p.id, productName: it.p.name, unit: it.p.unit, price: it.p.price, quantity: it.qty, lineTotal: it.lineTotal, sellerId: it.p.farmerId });
+    }
+    db.payments.push({ id: id(), orderId: o.id, method: isCOD ? 'cod' : 'wallet', amount: total, status: isCOD ? 'PAY_ON_DELIVERY' : 'HELD_ESCROW', ref: o.id, at: Date.now() });
+    pushHistory(o.id, 'PLACED', isCOD ? 'Order placed (Cash on Delivery)' : 'Order placed (escrow held)', user);
+    pushNotif(o.farmerId, 'New order received', `${o.buyerFullName} ordered ${o.productName} (${isCOD ? 'COD' : 'Escrow'}).`, o.id);
     db.orders.push(o);
     db.save();
     return { status: 201, body: orderView(o) };
   });
 
+  route('PATCH', '/api/orders/:id/status', async ({ user, params, body }) => {
+    need(user);
+    const nextStatus = String(body.status || '').toUpperCase();
+    const ALLOWED = ['CONFIRMED', 'PACKED', 'SHIPPED', 'DELIVERED', 'REJECTED', 'CANCELLED'];
+    if (!ALLOWED.includes(nextStatus)) throw new HttpError(400, 'Invalid order status');
+    const o = db.orders.find((x) => x.id === params.id);
+    if (!o) throw new HttpError(404, 'Order not found');
+    const isSeller = o.farmerId === user.id || ['officer', 'developer'].includes(user.role);
+    const isBuyer = o.buyerId === user.id;
+    if (!isSeller && !isBuyer) throw new HttpError(403, 'Not authorized for this order');
+    if (['CONFIRMED', 'PACKED', 'SHIPPED', 'REJECTED'].includes(nextStatus) && !isSeller) {
+      throw new HttpError(403, 'Only the seller can update this status');
+    }
+    if (nextStatus === 'CANCELLED' && !isBuyer && !isSeller) throw new HttpError(403, 'Not allowed');
+    if (nextStatus === 'DELIVERED' && !isBuyer && !isSeller) throw new HttpError(403, 'Not allowed');
+
+    if (nextStatus === 'REJECTED' || nextStatus === 'CANCELLED') {
+      if (['DELIVERED', 'REJECTED', 'CANCELLED'].includes(o.status)) throw new HttpError(409, `Order is already ${o.status.toLowerCase()}`);
+      restock(o);
+      const pay = db.payments.find((p) => p.orderId === o.id);
+      if (pay && pay.status === 'HELD_ESCROW') pay.status = 'REFUNDED';
+    } else if (nextStatus === 'SHIPPED' && o.paymentMethod !== 'COD' && o.txs.every((t) => t.type !== 'ORDER_SHIPPED')) {
+      record(o, signTransaction({ type: 'ORDER_SHIPPED', data: { orderId: o.id } }, wallet(user)));
+    } else if (nextStatus === 'DELIVERED') {
+      if (o.paymentMethod !== 'COD' && o.txs.every((t) => t.type !== 'ORDER_DELIVERED')) {
+        record(o, signTransaction({ type: 'ORDER_DELIVERED', data: { orderId: o.id } }, wallet(user)));
+      }
+      const pay = db.payments.find((p) => p.orderId === o.id);
+      if (pay) pay.status = o.paymentMethod === 'COD' ? 'COLLECTED' : 'RELEASED';
+    }
+    o.status = nextStatus;
+    o.updatedAt = Date.now();
+    pushHistory(o.id, nextStatus, str(body.note || '', 'Note', { max: 200, required: false }), user);
+    pushNotif(
+      isSeller ? o.buyerId : o.farmerId,
+      `Order ${nextStatus.toLowerCase()}`,
+      `Order #${o.id.slice(0, 6).toUpperCase()} (${o.productName}) is now ${nextStatus}.`,
+      o.id,
+    );
+    db.save();
+    return { body: orderView(o) };
+  });
+
+  route('GET', '/api/notifications', ({ user }) => {
+    need(user);
+    const list = db.notifications.filter((n) => n.userId === user.id).slice(0, 50);
+    return { body: { unread: list.filter((n) => !n.read).length, notifications: list } };
+  });
+
+  route('POST', '/api/notifications/read', ({ user }) => {
+    need(user);
+    db.notifications.filter((n) => n.userId === user.id).forEach((n) => { n.read = true; });
+    db.save();
+    return { body: { ok: true } };
+  });
+
   // Razorpay Checkout success callback.
   route('POST', '/api/orders/:id/pay', async ({ user, params, body }) => {
-    need(user, 'consumer');
+    need(user, 'user', 'consumer');
     if (!razorpay) throw new HttpError(400, 'Online payments are not enabled');
     const o = db.orders.find((x) => x.id === params.id && x.buyerId === user.id);
     if (!o) throw new HttpError(404, 'Order not found');
@@ -373,7 +700,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
   });
 
   route('POST', '/api/orders/:id/cancel', ({ user, params }) => {
-    need(user, 'consumer');
+    need(user, 'user', 'consumer');
     const o = db.orders.find((x) => x.id === params.id && x.buyerId === user.id);
     if (!o) throw new HttpError(404, 'Order not found');
     if (o.status !== 'PENDING_PAYMENT') throw new HttpError(409, 'Only unpaid orders can be cancelled');
@@ -417,9 +744,9 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     db.save();
     return { body: orderView(o) };
   });
-  transition('ship', { from: ['PLACED'], to: 'SHIPPED', roles: ['farmer', 'vendor'], txType: 'ORDER_SHIPPED' });
-  transition('reject', { from: ['PLACED'], to: 'REJECTED', roles: ['farmer', 'vendor'], txType: 'ORDER_REJECTED' });
-  transition('deliver', { from: ['SHIPPED'], to: 'DELIVERED', roles: ['consumer'], txType: 'ORDER_DELIVERED' });
+  transition('ship', { from: ['PLACED'], to: 'SHIPPED', roles: ['user', 'farmer', 'vendor'], txType: 'ORDER_SHIPPED' });
+  transition('reject', { from: ['PLACED'], to: 'REJECTED', roles: ['user', 'farmer', 'vendor'], txType: 'ORDER_REJECTED' });
+  transition('deliver', { from: ['SHIPPED'], to: 'DELIVERED', roles: ['user', 'consumer'], txType: 'ORDER_DELIVERED' });
 
   // ----- ledger explorer -----
   route('GET', '/api/chain', ({ query }) => {
@@ -443,8 +770,8 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
   const noticeView = (n, u) => ({ ...n, officerName: userName(n.officerId), read: Boolean(u && (db.reads[u.id] || []).includes(n.id)) });
 
   route('GET', '/api/officer/stats', ({ user }) => {
-    need(user, 'officer');
-    const recipients = db.users.filter((u) => ['farmer', 'mentor', 'vendor'].includes(u.role));
+    if (!isOfficerOrAdmin(user)) throw new HttpError(403, 'Only officer/admin accounts can do this');
+    const recipients = db.users.filter((u) => ['user', 'farmer', 'mentor', 'vendor'].includes(u.role));
     const unreadOutreach = db.notices.reduce((sum, n) => {
       const target = recipients.filter((u) => n.district === 'ALL' || u.district.toLowerCase() === n.district.toLowerCase());
       return sum + target.filter((u) => !(db.reads[u.id] || []).includes(n.id)).length;
@@ -464,7 +791,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
   });
 
   route('GET', '/api/notices', ({ user, query }) => {
-    need(user, 'farmer', 'officer', 'mentor', 'vendor');
+    need(user, 'user', 'farmer', 'officer', 'mentor', 'vendor');
     const type = query.get('type');
     let list = db.notices;
     if (user.role === 'officer') list = list.filter((n) => n.officerId === user.id);
@@ -501,7 +828,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
   });
 
   route('POST', '/api/notices/:id/read', ({ user, params }) => {
-    need(user, 'farmer', 'mentor', 'vendor');
+    need(user, 'user', 'farmer', 'mentor', 'vendor');
     const r = (db.reads[user.id] = db.reads[user.id] || []);
     if (!r.includes(params.id)) { r.push(params.id); db.save(); }
     return { body: { ok: true } };
@@ -509,7 +836,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
 
   // Public stories feed (latest Krishi Bhavan updates shown in the Stories bar).
   route('GET', '/api/stories', ({ user, query }) => {
-    const district = query.get('district') || (user && user.role !== 'officer' && user.role !== 'developer' ? user.district : '');
+    const district = query.get('district') || (user && !['officer', 'admin', 'developer'].includes(user.role) ? user.district : '');
     const list = db.notices
       .filter((n) => !district || n.district === 'ALL' || n.district.toLowerCase() === district.toLowerCase())
       .sort((a, b) => (b.pinned - a.pinned) || (b.createdAt - a.createdAt))
@@ -572,7 +899,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
   route('GET', '/api/settings', () => ({ body: publicSettings() }));
 
   route('PUT', '/api/featured-videos', ({ user, body }) => {
-    need(user, 'officer', 'developer');
+    need(user, 'officer', 'admin', 'developer');
     const next = cleanFeaturedVideos(body.videos);
     db.data.settings = { ...publicSettings(), featuredVideos: next };
     db.save();
@@ -580,7 +907,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
   });
 
   route('POST', '/api/featured-videos', ({ user, body }) => {
-    need(user, 'officer', 'developer');
+    need(user, 'officer', 'admin', 'developer');
     const [entry] = cleanFeaturedVideos([body]);
     const list = [...(db.settings.featuredVideos || [])];
     list.unshift(entry);
@@ -590,15 +917,507 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
   });
 
   route('DELETE', '/api/featured-videos/:id', ({ user, params }) => {
-    need(user, 'officer', 'developer');
+    need(user, 'officer', 'admin', 'developer');
     const list = (db.settings.featuredVideos || []).filter((v) => v.id !== params.id);
     db.data.settings = { ...publicSettings(), featuredVideos: list };
     db.save();
     return { body: { featuredVideos: list } };
   });
 
+  // Dynamic Kerala districts & Panchayaths / Local Bodies backed by the database.
+  const locationsPayload = () => {
+    const byDist = new Map();
+    for (const lb of db.local_bodies) {
+      if (!byDist.has(lb.district)) byDist.set(lb.district, []);
+      byDist.get(lb.district).push({ id: lb.id, district: lb.district, name: lb.name, type: lb.type || 'Panchayath / Block' });
+    }
+    const map = {};
+    const districts = [];
+    for (const [name, localBodies] of byDist.entries()) {
+      const sorted = localBodies.sort((a, b) => a.name.localeCompare(b.name));
+      map[name] = sorted.map((x) => x.name);
+      districts.push({ name, localBodies: sorted });
+    }
+    districts.sort((a, b) => a.name.localeCompare(b.name));
+    return { districts, map, localBodies: db.local_bodies };
+  };
+
+  route('GET', '/api/locations', () => ({ body: locationsPayload() }));
+
+  // Public user accounts can also list products on the Marketplace.
+  route('GET', '/api/officer/farmers', ({ user, query }) => {
+    if (!isOfficerOrAdmin(user)) throw new HttpError(403, 'Only Krishi Bhavan officers or admins can access this');
+    const q = String(query.get('q') || '').trim().toLowerCase();
+    const targetDist = isAdmin(user) ? (query.get('district') || '') : (user.district || '');
+    const targetPanch = isAdmin(user) ? (query.get('panchayath') || '') : (user.panchayath || user.subDistrict || '');
+    const list = db.users
+      .filter((u) => tierOf(u.role) === 'user')
+      .filter((u) => !targetDist || (u.district || '').toLowerCase() === targetDist.toLowerCase())
+      .filter((u) => !targetPanch || (u.panchayath || u.subDistrict || '').toLowerCase() === targetPanch.toLowerCase())
+      .filter((u) => !q || matches(q, u.name, u.email, u.crops || [], u.farmName || '', u.district, u.panchayath || u.subDistrict || ''))
+      .map((u) => ({
+        ...publicUser(u),
+      }));
+    return { body: { scope: { district: targetDist || 'ALL', panchayath: targetPanch || 'ALL' }, farmers: list } };
+  });
+
+  route('POST', '/api/officer/mentors/:userId', ({ user, params, body }) => {
+    if (!isOfficerOrAdmin(user)) throw new HttpError(403, 'Only Krishi Bhavan officers or admins can promote mentors');
+    const target = db.users.find((u) => u.id === params.userId);
+    if (!target) throw new HttpError(404, 'User not found');
+    const offDist = (user.district || '').toLowerCase();
+    const offPanch = (user.panchayath || user.subDistrict || '').toLowerCase();
+    if (!isAdmin(user)) {
+      const sameDist = !offDist || (target.district || '').toLowerCase() === offDist;
+      const samePanch = !offPanch || (target.panchayath || target.subDistrict || '').toLowerCase() === offPanch;
+      if (!sameDist || !samePanch) {
+        throw new HttpError(403, 'Officers can only promote farmers inside their assigned Panchayath');
+      }
+    }
+    const want = Boolean(body.is_mentor);
+    target.is_mentor = want;
+    target.mentor_scope = want ? 'panchayath' : null;
+    target.mentor_specialty = want ? str(body.specialty || body.mentor_specialty || '', 'Specialty', { max: 60, required: false }) : '';
+    db.save();
+    return { body: publicUser(target) };
+  });
+
+  // ----- Developer / Admin Control Panel (/api/admin/*) — strict role === 'admin' -----
+  route('GET', '/api/admin/overview', ({ user }) => {
+    requireAdmin(user);
+    const integrity = chain.verify();
+    const commentCount = db.posts.reduce((sum, p) => sum + (Array.isArray(p.comments) ? p.comments.length : 0), 0);
+    const pendingOrders = db.orders.filter((o) => !['DELIVERED', 'REJECTED', 'CANCELLED', 'EXPIRED'].includes(o.status)).length;
+    return {
+      body: {
+        ok: true,
+        summary: {
+          totalUsers: db.users.length,
+          officers: db.users.filter((u) => u.role === 'officer').length,
+          panchayaths: db.local_bodies.length,
+          postsAndVideos: db.posts.length + db.videos.length,
+          posts: db.posts.length,
+          videos: db.videos.length,
+          stories: db.notices.length,
+          comments: commentCount,
+          listings: db.products.length,
+          activeListings: db.products.filter((p) => p.active && p.stock > 0).length,
+          flaggedListings: db.products.filter((p) => p.flagged).length,
+          orders: db.orders.length,
+          pendingOrders,
+          mentors: db.users.filter((u) => u.is_mentor || u.role === 'mentor').length,
+        },
+        chain: { height: chain.chain.length, difficulty: chain.difficulty, valid: integrity.valid, reason: integrity.reason || null },
+        payments: razorpay ? { mode: 'razorpay', testMode: razorpay.testMode, keyConfigured: true } : { mode: 'wallet', testMode: true, keyConfigured: false },
+        settings: publicSettings(),
+      },
+    };
+  });
+
+  route('GET', '/api/admin/locations', ({ user }) => {
+    requireAdmin(user);
+    return { body: locationsPayload() };
+  });
+
+  route('POST', '/api/admin/locations', ({ user, body }) => {
+    requireAdmin(user);
+    const district = str(body.district, 'District', { max: 60 });
+    const name = str(body.name, 'Panchayath / Sub-District name', { max: 80 });
+    const type = str(body.type || 'Panchayath', 'Type', { max: 40, required: false }) || 'Panchayath';
+    if (db.local_bodies.some((x) => x.district.toLowerCase() === district.toLowerCase() && x.name.toLowerCase() === name.toLowerCase())) {
+      throw new HttpError(409, 'This Panchayath already exists under ' + district);
+    }
+    const entry = { id: `lb_${id()}`, district, name, type };
+    db.local_bodies.push(entry);
+    logAudit(user, 'location.created', 'local_bodies', entry.id, { district, name, type });
+    db.save();
+    return { status: 201, body: entry };
+  });
+
+  const updateLocationHandler = ({ user, params, body }) => {
+    requireAdmin(user);
+    const entry = db.local_bodies.find((x) => x.id === params.id);
+    if (!entry) throw new HttpError(404, 'Location not found');
+    const prev = { district: entry.district, name: entry.name };
+    if (body.district !== undefined) entry.district = str(body.district, 'District', { max: 60 });
+    if (body.name !== undefined) entry.name = str(body.name, 'Name', { max: 80 });
+    if (body.type !== undefined) entry.type = str(body.type, 'Type', { max: 40, required: false }) || 'Panchayath';
+    logAudit(user, 'location.updated', 'local_bodies', entry.id, { prev, next: { district: entry.district, name: entry.name, type: entry.type } });
+    db.save();
+    return { body: entry };
+  };
+  route('PUT', '/api/admin/locations/:id', updateLocationHandler);
+  route('PATCH', '/api/admin/locations/:id', updateLocationHandler);
+
+  route('DELETE', '/api/admin/locations/:id', ({ user, params }) => {
+    requireAdmin(user);
+    const idx = db.local_bodies.findIndex((x) => x.id === params.id);
+    if (idx === -1) throw new HttpError(404, 'Location not found');
+    const [removed] = db.local_bodies.splice(idx, 1);
+    logAudit(user, 'location.deleted', 'local_bodies', removed.id, { district: removed.district, name: removed.name });
+    db.save();
+    return { body: { ok: true } };
+  });
+
+  route('GET', '/api/admin/officers', ({ user }) => {
+    requireAdmin(user);
+    const list = db.users.filter((u) => u.role === 'officer').map(publicUser);
+    return { body: list };
+  });
+
+  route('POST', '/api/admin/officers', async ({ user, body }) => {
+    requireAdmin(user);
+    const email = str(body.email, 'Email').toLowerCase();
+    const district = str(body.district, 'District', { max: 60 });
+    const panchayath = str(body.panchayath ?? body.subDistrict ?? '', 'Panchayath', { max: 80 });
+    let target = db.users.find((u) => u.email === email);
+    if (target) {
+      target.role = 'officer';
+      target.district = district;
+      target.panchayath = panchayath;
+      target.subDistrict = panchayath;
+      target.suspended = false;
+      target.account_status = 'active';
+      if (body.name) target.name = str(body.name, 'Name', { max: 80 });
+      if (body.password) {
+        const pw = str(body.password, 'Password', { normalize: false });
+        if (pw.length < 6) throw new HttpError(400, 'Password must be at least 6 characters');
+        target.password = hashPassword(pw);
+      }
+      logAudit(user, 'officer.assigned', 'user_roles', target.id, { email, district, panchayath });
+      db.save();
+      const sbSync = await ensureAuthUser({ email, password: body.password || undefined, name: target.name, role: 'officer', district, panchayath });
+      if (sbSync.id && !target.supabaseId) { target.supabaseId = sbSync.id; db.save(); }
+      return { status: 200, body: { ...publicUser(target), supabaseSynced: Boolean(sbSync.ok) } };
+    }
+    const password = str(body.password, 'Password', { normalize: false });
+    if (password.length < 6) throw new HttpError(400, 'Password must be at least 6 characters');
+    const w = createWallet();
+    const name = str(body.name, 'Name', { max: 80 });
+    target = {
+      id: id(),
+      name,
+      email,
+      role: 'officer',
+      district,
+      panchayath,
+      subDistrict: panchayath,
+      place: 'Krishi Bhavan',
+      suspended: false,
+      account_status: 'active',
+      password: hashPassword(password),
+      createdAt: Date.now(),
+      ...w,
+    };
+    const sbSync = await ensureAuthUser({ email, password, name, role: 'officer', district, panchayath });
+    if (sbSync.id) target.supabaseId = sbSync.id;
+    db.users.push(target);
+    logAudit(user, 'officer.created', 'officer_profiles', target.id, { email, name, district, panchayath, supabaseSynced: Boolean(sbSync.ok) });
+    db.save();
+    return { status: 201, body: { ...publicUser(target), supabaseSynced: Boolean(sbSync.ok) } };
+  });
+
+  const updateOfficerHandler = async ({ user, params, body }) => {
+    requireAdmin(user);
+    const target = db.users.find((u) => u.id === params.id && u.role === 'officer');
+    if (!target) throw new HttpError(404, 'Officer not found');
+    if (body.district !== undefined) target.district = str(body.district, 'District', { max: 60 });
+    if (body.panchayath !== undefined || body.subDistrict !== undefined) {
+      const pVal = str(body.panchayath ?? body.subDistrict ?? '', 'Panchayath', { max: 80 });
+      target.panchayath = pVal;
+      target.subDistrict = pVal;
+    }
+    if (body.name !== undefined) target.name = str(body.name, 'Name', { max: 80 });
+    if (body.suspended !== undefined) {
+      target.suspended = Boolean(body.suspended);
+      target.account_status = target.suspended ? 'suspended' : 'active';
+    }
+    let resetPassword = '';
+    if (body.password) {
+      resetPassword = str(body.password, 'Password', { normalize: false });
+      if (resetPassword.length < 6) throw new HttpError(400, 'Password must be at least 6 characters');
+      target.password = hashPassword(resetPassword);
+    }
+    logAudit(user, resetPassword ? 'officer.password_reset' : (body.suspended !== undefined ? (target.suspended ? 'officer.suspended' : 'officer.reactivated') : 'officer.reassigned'), 'officer_profiles', target.id, {
+      email: target.email, district: target.district, panchayath: target.panchayath, suspended: target.suspended,
+    });
+    db.save();
+    ensureAuthUser({
+      email: target.email,
+      password: resetPassword || undefined,
+      name: target.name,
+      role: 'officer',
+      district: target.district,
+      panchayath: target.panchayath,
+      suspended: Boolean(target.suspended),
+    }).catch(() => {});
+    return { body: publicUser(target) };
+  };
+  route('PUT', '/api/admin/officers/:id', updateOfficerHandler);
+  route('PATCH', '/api/admin/officers/:id', updateOfficerHandler);
+
+  route('DELETE', '/api/admin/officers/:id', ({ user, params, query }) => {
+    requireAdmin(user);
+    const idx = db.users.findIndex((u) => u.id === params.id && u.role === 'officer');
+    if (idx === -1) throw new HttpError(404, 'Officer not found');
+    const target = db.users[idx];
+    if (query.get('hard') === '1') {
+      db.users.splice(idx, 1);
+      logAudit(user, 'officer.deleted', 'profiles', target.id, { email: target.email, district: target.district });
+      db.save();
+      return { body: { ok: true, deleted: true } };
+    }
+    target.role = 'user';
+    logAudit(user, 'officer.removed', 'user_roles', target.id, { email: target.email, district: target.district, panchayath: target.panchayath });
+    db.save();
+    return { body: { ok: true, user: publicUser(target) } };
+  });
+
+  route('GET', '/api/admin/users', ({ user, query }) => {
+    requireAdmin(user);
+    const q = String(query.get('q') || '').trim().toLowerCase();
+    const district = String(query.get('district') || '').trim().toLowerCase();
+    const panchayath = String(query.get('panchayath') || '').trim().toLowerCase();
+    const role = String(query.get('role') || '').trim().toLowerCase();
+    const list = db.users
+      .filter((u) => !district || (u.district || '').toLowerCase() === district)
+      .filter((u) => !panchayath || (u.panchayath || u.subDistrict || '').toLowerCase() === panchayath)
+      .filter((u) => !role || (u.role || '').toLowerCase() === role || tierOf(u.role) === role)
+      .filter((u) => !q || matches(q, u.name, u.email, u.crops || [], u.district, u.panchayath || u.subDistrict || '', u.role))
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+      .map(publicUser);
+    return { body: list };
+  });
+
+  route('PATCH', '/api/admin/users/:id', ({ user, params, body }) => {
+    requireAdmin(user);
+    const target = db.users.find((u) => u.id === params.id);
+    if (!target) throw new HttpError(404, 'User not found');
+    const changes = {};
+    if (body.role !== undefined) {
+      const nextRole = str(body.role, 'Role');
+      if (!ROLES.includes(nextRole)) throw new HttpError(400, 'Invalid role');
+      if (target.id === user.id && nextRole !== 'admin') throw new HttpError(400, 'You cannot remove your own admin role');
+      target.role = nextRole;
+      changes.role = nextRole;
+    }
+    if (body.district !== undefined) { target.district = str(body.district, 'District', { max: 60 }); changes.district = target.district; }
+    if (body.panchayath !== undefined || body.subDistrict !== undefined) {
+      const pVal = str(body.panchayath ?? body.subDistrict ?? '', 'Panchayath', { max: 80, required: false });
+      target.panchayath = pVal; target.subDistrict = pVal; changes.panchayath = pVal;
+    }
+    if (body.suspended !== undefined) {
+      if (target.id === user.id && body.suspended) throw new HttpError(400, 'You cannot suspend your own admin account');
+      target.suspended = Boolean(body.suspended);
+      target.account_status = target.suspended ? 'suspended' : 'active';
+      changes.suspended = target.suspended;
+    }
+    if (body.is_mentor !== undefined) {
+      const want = Boolean(body.is_mentor);
+      target.is_mentor = want;
+      target.mentor_scope = want ? (body.mentor_scope === 'panchayath' || body.scope === 'panchayath' ? 'panchayath' : 'district') : null;
+      target.mentor_specialty = want ? str(body.mentor_specialty ?? body.specialty ?? '', 'Specialty', { max: 60, required: false }) : '';
+      changes.is_mentor = want;
+      changes.mentor_scope = target.mentor_scope;
+      changes.mentor_specialty = target.mentor_specialty;
+    }
+    logAudit(user, changes.is_mentor !== undefined ? (changes.is_mentor ? 'mentor.promoted' : 'mentor.removed') : (changes.suspended !== undefined ? (changes.suspended ? 'user.suspended' : 'user.reactivated') : 'user.updated'), 'profiles', target.id, { email: target.email, ...changes });
+    db.save();
+    return { body: publicUser(target) };
+  });
+
+  route('DELETE', '/api/admin/users/:id', ({ user, params }) => {
+    requireAdmin(user);
+    const idx = db.users.findIndex((u) => u.id === params.id);
+    if (idx === -1) throw new HttpError(404, 'User not found');
+    const target = db.users[idx];
+    if (target.id === user.id) throw new HttpError(400, 'You cannot delete your own admin account');
+    db.users.splice(idx, 1);
+    logAudit(user, 'user.deleted', 'profiles', target.id, { email: target.email, name: target.name, role: target.role });
+    db.save();
+    return { body: { ok: true } };
+  });
+
+  route('POST', '/api/admin/mentors/:userId', ({ user, params, body }) => {
+    requireAdmin(user);
+    const target = db.users.find((u) => u.id === params.userId);
+    if (!target) throw new HttpError(404, 'User not found');
+    const want = Boolean(body.is_mentor);
+    target.is_mentor = want;
+    target.mentor_scope = want ? (body.scope === 'panchayath' ? 'panchayath' : 'district') : null;
+    target.mentor_specialty = want ? str(body.specialty || body.mentor_specialty || '', 'Specialty', { max: 60, required: false }) : '';
+    logAudit(user, want ? 'mentor.promoted' : 'mentor.removed', 'profiles', target.id, { email: target.email, scope: target.mentor_scope, specialty: target.mentor_specialty });
+    db.save();
+    return { body: publicUser(target) };
+  });
+
+  route('GET', '/api/admin/content', ({ user, query }) => {
+    requireAdmin(user);
+    const q = String(query.get('q') || '').trim().toLowerCase();
+    const posts = db.posts
+      .map((p) => {
+        const author = db.users.find((u) => u.id === p.authorId);
+        return {
+          id: p.id, type: p.type || 'update', text: p.text || '', pinned: Boolean(p.pinned),
+          district: p.district || '', tags: p.tags || [], youtubeId: p.youtubeId || '',
+          mediaUrl: p.mediaUrl || '', authorName: author?.name || 'Unknown', authorEmail: author?.email || '',
+          commentsCount: Array.isArray(p.comments) ? p.comments.length : 0,
+          likesCount: Array.isArray(p.likes) ? p.likes.length : 0,
+          createdAt: p.createdAt || 0,
+        };
+      })
+      .filter((p) => !q || matches(q, p.text, p.authorName, p.authorEmail, p.district, p.tags))
+      .sort((a, b) => (b.pinned - a.pinned) || (b.createdAt - a.createdAt));
+
+    const comments = [];
+    for (const p of db.posts) {
+      for (const c of (p.comments || [])) {
+        const author = db.users.find((u) => u.id === c.authorId);
+        const row = {
+          id: c.id, postId: p.id, postExcerpt: String(p.text || '').slice(0, 70),
+          text: c.text || '', authorName: author?.name || 'Unknown', createdAt: c.createdAt || 0,
+        };
+        if (!q || matches(q, row.text, row.authorName, row.postExcerpt)) comments.push(row);
+      }
+    }
+    comments.sort((a, b) => b.createdAt - a.createdAt);
+
+    const videos = db.videos
+      .filter((v) => !q || matches(q, v.title, v.channelTitle, v.category, v.tags || [], v.videoId))
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+      .slice(0, 120);
+
+    const stories = db.notices
+      .map((n) => ({ ...n, officerName: userName(n.officerId) || 'Krishi Bhavan' }))
+      .filter((n) => !q || matches(q, n.title, n.body, n.district, n.type, n.officerName))
+      .sort((a, b) => (b.pinned - a.pinned) || (b.createdAt - a.createdAt));
+
+    return { body: { posts, videos, stories, comments: comments.slice(0, 100) } };
+  });
+
+  route('PATCH', '/api/admin/content/:kind/:id', ({ user, params, body }) => {
+    requireAdmin(user);
+    const { kind, id: targetId } = params;
+    if (kind === 'story' || kind === 'notice') {
+      const n = db.notices.find((x) => x.id === targetId);
+      if (!n) throw new HttpError(404, 'Story / notice not found');
+      if (body.pinned !== undefined) n.pinned = Boolean(body.pinned);
+      const linked = db.posts.find((p) => p.noticeId === n.id);
+      if (linked && body.pinned !== undefined) linked.pinned = Boolean(body.pinned);
+      logAudit(user, n.pinned ? 'story.pinned' : 'story.unpinned', 'notices', n.id, { title: n.title });
+      db.save();
+      return { body: n };
+    }
+    if (kind === 'post') {
+      const p = db.posts.find((x) => x.id === targetId);
+      if (!p) throw new HttpError(404, 'Post not found');
+      if (body.pinned !== undefined) p.pinned = Boolean(body.pinned);
+      logAudit(user, p.pinned ? 'post.pinned' : 'post.unpinned', 'posts', p.id, { text: String(p.text || '').slice(0, 60) });
+      db.save();
+      return { body: { id: p.id, pinned: p.pinned } };
+    }
+    throw new HttpError(400, 'Unsupported content type');
+  });
+
+  const deleteContent = (user, kind, targetId, postId = '') => {
+    if (kind === 'post') {
+      const idx = db.posts.findIndex((p) => p.id === targetId);
+      if (idx === -1) throw new HttpError(404, 'Post not found');
+      const [removed] = db.posts.splice(idx, 1);
+      logAudit(user, 'post.deleted', 'posts', targetId, { text: String(removed.text || '').slice(0, 80) });
+      db.save();
+      return { ok: true, kind };
+    }
+    if (kind === 'video') {
+      const idx = db.videos.findIndex((v) => v.videoId === targetId || v.id === targetId);
+      if (idx === -1) throw new HttpError(404, 'Video not found');
+      const [removed] = db.videos.splice(idx, 1);
+      logAudit(user, 'video.deleted', 'videos', removed.videoId || targetId, { title: removed.title });
+      db.save();
+      return { ok: true, kind };
+    }
+    if (kind === 'story' || kind === 'notice') {
+      const idx = db.notices.findIndex((n) => n.id === targetId);
+      if (idx === -1) throw new HttpError(404, 'Story / notice not found');
+      const [removed] = db.notices.splice(idx, 1);
+      db.data.posts = db.posts.filter((p) => p.noticeId !== targetId);
+      logAudit(user, 'story.deleted', 'notices', targetId, { title: removed.title });
+      db.save();
+      return { ok: true, kind };
+    }
+    if (kind === 'comment') {
+      const post = postId ? db.posts.find((p) => p.id === postId) : db.posts.find((p) => (p.comments || []).some((c) => c.id === targetId));
+      if (!post || !Array.isArray(post.comments)) throw new HttpError(404, 'Comment not found');
+      const idx = post.comments.findIndex((c) => c.id === targetId);
+      if (idx === -1) throw new HttpError(404, 'Comment not found');
+      const [removed] = post.comments.splice(idx, 1);
+      logAudit(user, 'comment.deleted', 'comments', targetId, { postId: post.id, text: String(removed.text || '').slice(0, 80) });
+      db.save();
+      return { ok: true, kind };
+    }
+    throw new HttpError(400, 'Unknown content kind');
+  };
+
+  route('DELETE', '/api/admin/content/:kind/:id', ({ user, params, query }) => {
+    requireAdmin(user);
+    return { body: deleteContent(user, params.kind, params.id, query.get('postId') || '') };
+  });
+
+  route('DELETE', '/api/admin/content', ({ user, query }) => {
+    requireAdmin(user);
+    return { body: deleteContent(user, query.get('kind') || '', query.get('id') || '', query.get('postId') || '') };
+  });
+
+  route('GET', '/api/admin/listings', ({ user, query }) => {
+    requireAdmin(user);
+    const q = String(query.get('q') || '').trim().toLowerCase();
+    const list = db.products
+      .map((p) => ({ ...productView(p), flagged: Boolean(p.flagged), flagReason: p.flagReason || '' }))
+      .filter((p) => !q || matches(q, p.name, p.category, p.district, p.subDistrict, p.farmerName || ''))
+      .sort((a, b) => (Number(b.flagged) - Number(a.flagged)) || ((b.createdAt || 0) - (a.createdAt || 0)));
+    return { body: list };
+  });
+
+  route('PATCH', '/api/admin/listings/:id', ({ user, params, body }) => {
+    requireAdmin(user);
+    const p = db.products.find((x) => x.id === params.id);
+    if (!p) throw new HttpError(404, 'Listing not found');
+    if (body.flagged !== undefined) {
+      p.flagged = Boolean(body.flagged);
+      p.flagReason = p.flagged ? str(body.flagReason || 'Flagged by admin', 'Reason', { max: 160, required: false }) : '';
+    }
+    if (body.active !== undefined) p.active = Boolean(body.active);
+    logAudit(user, p.flagged ? 'listing.flagged' : (body.active === false ? 'listing.hidden' : 'listing.updated'), 'listings', p.id, { name: p.name, flagged: p.flagged, active: p.active });
+    db.save();
+    return { body: { ...productView(p), flagged: Boolean(p.flagged), flagReason: p.flagReason || '' } };
+  });
+
+  route('DELETE', '/api/admin/listings/:id', ({ user, params }) => {
+    requireAdmin(user);
+    const idx = db.products.findIndex((x) => x.id === params.id);
+    if (idx === -1) throw new HttpError(404, 'Listing not found');
+    const [removed] = db.products.splice(idx, 1);
+    logAudit(user, 'listing.deleted', 'listings', removed.id, { name: removed.name, category: removed.category });
+    db.save();
+    return { body: { ok: true } };
+  });
+
+  route('GET', '/api/admin/orders', ({ user }) => {
+    requireAdmin(user);
+    const list = [...db.orders]
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+      .slice(0, 60)
+      .map(orderView);
+    return { body: list };
+  });
+
+  route('GET', '/api/admin/audit-logs', ({ user }) => {
+    requireAdmin(user);
+    return { body: db.audit_logs.slice(0, 120) };
+  });
+
   route('GET', '/api/developer/status', ({ user }) => {
-    need(user, 'developer');
+    if (!isAdmin(user)) throw new HttpError(403, 'Only admin/developer accounts can do this');
     const integrity = chain.verify();
     return { body: {
       ok: true,
@@ -629,7 +1448,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
   });
 
   route('PUT', '/api/developer/settings', ({ user, body }) => {
-    need(user, 'developer');
+    if (!isAdmin(user)) throw new HttpError(403, 'Only admin/developer accounts can do this');
     const next = { ...publicSettings() };
     if (body.tagline !== undefined) next.tagline = str(body.tagline, 'App tagline', { max: 120 });
     if (body.bannerText !== undefined) next.bannerText = str(body.bannerText, 'Announcement banner', { max: 240, required: false });

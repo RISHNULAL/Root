@@ -28,13 +28,13 @@ const ICONS = {
   bookmark: '<path d="M6.5 4.5h11a1 1 0 0 1 1 1v15l-6.5-4-6.5 4v-15a1 1 0 0 1 1-1z"/>',
   share: '<circle cx="18" cy="5.5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/><path d="m8.2 10.8 7.6-4.1"/><path d="m8.2 13.2 7.6 4.1"/>',
   video: '<rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3z"/>',
-  reels: '<rect x="3.5" y="3.5" width="17" height="17" rx="4.5"/><path d="M3.5 9h17"/><path d="m8.5 3.5 2.5 5.5"/><path d="m14.5 3.5 2.5 5.5"/><path d="M10.2 12.2v5.4l4.8-2.7z" fill="currentColor" stroke="none"/>',
   play: '<path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none"/>',
   pause: '<rect x="7" y="5" width="3.5" height="14" rx="1" fill="currentColor" stroke="none"/><rect x="13.5" y="5" width="3.5" height="14" rx="1" fill="currentColor" stroke="none"/>',
   volumeOn: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/>',
   volumeOff: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16.5 9.5 5 5"/><path d="m21.5 9.5-5 5"/>',
   work: '<rect x="3.5" y="7" width="17" height="13" rx="2"/><path d="M8.5 7V5a1.5 1.5 0 0 1 1.5-1.5h4A1.5 1.5 0 0 1 15.5 5v2"/><path d="M3.5 12.5h17"/>',
   market: '<path d="M5.5 8h13l-1 12h-11z"/><path d="M9 8V7a3 3 0 0 1 6 0v1"/>',
+  cart: '<circle cx="9.5" cy="19.5" r="1.4"/><circle cx="17.5" cy="19.5" r="1.4"/><path d="M3 4.5h2.5l2 10.5h11l2-7H6.2"/>',
   farm: '<path d="M12 21v-9"/><path d="M12 12C12 8 9.5 5.5 4.5 5.5 4.5 9.5 7 12 12 12z"/><path d="M12 14.5c0-3.5 2.4-6 7.5-6 0 3.9-2.6 6-7.5 6z"/>',
   orders: '<path d="M20.5 7.5 12 3 3.5 7.5 12 12z"/><path d="M3.5 7.5v9L12 21l8.5-4.5v-9"/><path d="M12 12v9"/><path d="m7.8 5.3 8.5 4.5"/>',
   inbox: '<path d="M3 13.5 5.8 5h12.4l2.8 8.5"/><path d="M3 13.5V19h18v-5.5h-5.2l-1.6 2.5H9.8l-1.6-2.5z"/>',
@@ -190,7 +190,71 @@ function onSubmit(form, fn) {
   });
 }
 
+// Global single-active video controller: guarantees only one video & audio track plays at a time.
+let activeVideoCard = null;
+let activeVideoDeactivate = null;
+let isGlobalMuted = true;
+
+const videoController = {
+  getActive: () => activeVideoCard,
+  isMuted: () => isGlobalMuted,
+  setMuted(muted) { isGlobalMuted = Boolean(muted); },
+  pauseAllMedia(exceptRoot = null) {
+    document.querySelectorAll('video').forEach((v) => {
+      if (v.id === 'root-loader-video') return;
+      if (exceptRoot && exceptRoot.contains(v)) return;
+      try { v.pause(); v.muted = true; } catch { /* ignore */ }
+    });
+    document.querySelectorAll('iframe').forEach((f) => {
+      if (exceptRoot && exceptRoot.contains(f)) return;
+      if (!/youtube/i.test(f.src || '')) return;
+      try {
+        f.contentWindow?.postMessage(JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }), '*');
+        f.contentWindow?.postMessage(JSON.stringify({ event: 'command', func: 'mute', args: [] }), '*');
+      } catch { /* ignore */ }
+    });
+  },
+  deactivateCurrent() {
+    const prevFn = activeVideoDeactivate;
+    activeVideoCard = null;
+    activeVideoDeactivate = null;
+    if (typeof prevFn === 'function') {
+      try { prevFn(); } catch { /* ignore */ }
+    }
+    this.pauseAllMedia();
+  },
+  setActive(card, onDeactivate) {
+    if (activeVideoCard && activeVideoCard !== card) {
+      const prevFn = activeVideoDeactivate;
+      activeVideoCard = null;
+      activeVideoDeactivate = null;
+      if (typeof prevFn === 'function') {
+        try { prevFn(); } catch { /* ignore */ }
+      }
+    }
+    this.pauseAllMedia(card);
+    activeVideoCard = card || null;
+    activeVideoDeactivate = card ? onDeactivate : null;
+  },
+};
+window.videoController = videoController;
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) videoController.deactivateCurrent();
+});
+
+// If user manually starts any HTML5 <video>, pause & mute every other active video/iframe.
+document.addEventListener('play', (e) => {
+  const el = e.target;
+  if (!(el instanceof HTMLVideoElement) || el.id === 'root-loader-video') return;
+  const hostCard = el.closest('[data-autoplay-card]');
+  if (hostCard && hostCard === activeVideoCard) return;
+  videoController.pauseAllMedia(el);
+  if (!hostCard && activeVideoCard) videoController.deactivateCurrent();
+}, true);
+
 function openModal(html, { close = true } = {}) {
+  videoController.deactivateCurrent();
   $('#modal-body').innerHTML = html + (close ? '<div class="sheet-close"><button class="btn secondary small" data-close>Close</button></div>' : '');
   $('#modal-body').scrollTop = 0;
   sheet.reset();
@@ -290,7 +354,7 @@ async function refreshUser() {
     state.user = await api('/me');
     const store = localStorage.getItem('token') ? localStorage : sessionStorage;
     store.setItem('user', JSON.stringify(state.user));
-    state.unread = ['farmer', 'mentor', 'vendor'].includes(state.user.role) ? (await api('/notices')).unread : 0;
+    state.unread = ['user', 'farmer', 'mentor', 'vendor'].includes(state.user.role) ? (await api('/notices')).unread : 0;
     await refreshCommunity();
   } catch {
     try { state.user = state.token ? JSON.parse(localStorage.getItem('user')) : null; } catch { state.user = null; }
@@ -298,7 +362,7 @@ async function refreshUser() {
 }
 
 async function refreshCommunity() {
-  if (!['farmer', 'mentor', 'officer'].includes(state.user?.role)) { state.community = { unread: 0, pending: 0, attention: 0 }; return; }
+  if (!['user', 'farmer', 'mentor', 'officer'].includes(state.user?.role)) { state.community = { unread: 0, pending: 0, attention: 0 }; return; }
   try { state.community = await api('/community/summary'); } catch { /* keep last */ }
 }
 
@@ -317,69 +381,119 @@ function mobileNavItems() {
   const u = state.user;
   const items = [
     ['feeds', 'feed', 'Home'],
-    ['reels', 'reels', 'Reels'],
     ['market', 'market', 'Market'],
     ['community', 'forum', 'Community', state.community.attention || 0],
-    u ? ['account', 'account', 'Profile'] : ['login', 'account', 'Sign in'],
   ];
+  if (isAdminUser(u)) items.push(['admin', 'code', 'Admin']);
+  else if (isOfficerUser(u)) items.push(['inbox', 'office', 'Portal']);
+  else if (u) items.push(['hub', 'work', 'My Hub']);
+  else items.push(['knowledge', 'knowledge', 'Learn']);
+  items.push(u ? ['account', 'account', 'Profile'] : ['login', 'account', 'Sign in']);
   return items;
 }
 
 function desktopNavItems() {
   const u = state.user;
   const items = [
-    ['feeds', 'feed', 'Home / Feed'],
-    ['reels', 'reels', 'Reels'],
+    ['feeds', 'feed', 'Home'],
     ['market', 'market', 'Marketplace'],
     ['community', 'forum', 'Community', state.community.attention || 0],
     ['knowledge', 'knowledge', 'Learn Hub'],
     ['__create', 'create', 'Create Post', 0, 'nav-create'],
   ];
-  if (u?.role === 'officer') items.push(['inbox', 'office', 'Krishi Bhavan Dashboard', state.unread]);
-  else if (['farmer', 'mentor', 'vendor'].includes(u?.role)) items.push(['inbox', 'bell', 'Notifications', state.unread]);
-  if (['farmer', 'vendor'].includes(u?.role)) items.push(['hub', 'work', 'Seller & Work Hub']);
-  if (u?.role === 'consumer') items.push(['orders', 'orders', 'My Orders']);
-  if (u?.role === 'developer') items.push(['developer', 'code', 'Developer Panel']);
-  items.push([u ? 'account' : 'login', 'account', u ? 'Profile / Switch Role' : 'Sign in / Join']);
+  if (isOfficerUser(u)) items.push(['inbox', 'office', 'Krishi Bhavan Dashboard', state.unread]);
+  else if (u) items.push(['inbox', 'bell', 'Notifications', state.unread]);
+  if (u && !isAdminUser(u) && !isOfficerUser(u)) {
+    items.push(['hub', 'work', 'Seller & Work Hub']);
+    items.push(['orders', 'orders', 'My Orders']);
+  }
+  if (isAdminUser(u)) items.push(['admin', 'code', 'Admin Control Panel']);
+  items.push([u ? 'account' : 'login', 'account', u ? 'Profile' : 'Sign in / Join']);
   return items;
 }
 
+const isAdminUser = (u = state.user) => Boolean(u && u.role === 'admin');
+const isOfficerUser = (u = state.user) => Boolean(u && u.role === 'officer');
+
 function openSwitchRoleModal() {
-  const demo = [
-    ['farmer@demo.in', 'Farmer', 'Ravi Menon · Thrissur / Chalakudy', 'farm'],
-    ['officer@demo.in', 'Krishi Bhavan Officer', 'Sreeja K · Publish stories & notices', 'office'],
-    ['vendor@demo.in', 'Seed / Agri Vendor', 'GreenRoots Agro · Seeds & rentals', 'seed'],
-    ['mentor@demo.in', 'Veteran Mentor', '1-on-1 guidance & forum Q&A', 'mentor'],
-    ['buyer@demo.in', 'Consumer / Buyer', 'Anu Thomas · Order & escrow flow', 'market'],
-    ['dev@demo.in', 'Developer / Admin', 'Control panel & live UI settings', 'code'],
-  ];
-  openModal(`<h2>Switch Role / Account</h2>
-    <p class="muted small">Sign in with any account below to test role-specific dashboards (demo password: <b>demo1234</b>).</p>
-    <div class="role-grid">
-      ${demo.map(([email, label, sub, ico]) => `
-        <button type="button" class="role-opt" data-demo-email="${email}">
-          <span class="mi">${icon(ico)}</span>
-          <span class="main"><b>${label}</b><span>${sub}</span></span>
-          ${icon('chevron')}
-        </button>`).join('')}
+  openModal(`<h2>Sign in / Create Account</h2>
+    <div class="seg compose-mode-tabs" id="am-tabs" role="tablist">
+      <button type="button" data-am="login" class="active">Sign In</button>
+      <button type="button" data-am="register">Create Account</button>
     </div>
-    <div class="row section" style="gap:.5rem">
-      <a class="btn secondary small" style="flex:1" href="#/login" data-close>Custom Sign In</a>
-      <a class="btn secondary small" style="flex:1" href="#/register" data-close>Register Account</a>
-      ${state.user ? `<button type="button" class="btn danger small" id="modal-logout">Sign out</button>` : ''}
-    </div>`);
+    <div id="am-err" class="cm-err section" role="alert" hidden></div>
+
+    <form class="form section" id="am-login" novalidate>
+      <div><label for="am-email">Email</label><input id="am-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com"></div>
+      <div><label for="am-pw">Password</label><input id="am-pw" name="password" type="password" required autocomplete="current-password" placeholder="Enter your password"></div>
+      <button class="btn block" type="submit">Sign In</button>
+      <details class="auth-demo">
+        <summary>Demo Accounts (local testing)</summary>
+        <div class="role-grid" style="margin-top:.5rem">
+          <button type="button" class="role-opt" data-demo-email="farmer@demo.in"><span class="mi">${icon('account')}</span><span class="main"><b>Public User</b><span>Buy, sell, post &amp; chat in Community</span></span>${icon('chevron')}</button>
+          <button type="button" class="role-opt" data-demo-email="officer@demo.in"><span class="mi">${icon('office')}</span><span class="main"><b>Krishi Bhavan Officer</b><span>Scoped Panchayath dashboard &amp; mentors</span></span>${icon('chevron')}</button>
+          <button type="button" class="role-opt" data-demo-email="suryaputhran2006@gmail.com" data-demo-pw="test123"><span class="mi">${icon('code')}</span><span class="main"><b>Developer / Admin</b><span>suryaputhran2006@gmail.com · Full control</span></span>${icon('chevron')}</button>
+        </div>
+      </details>
+    </form>
+
+    <form class="form section" id="am-register" novalidate hidden>
+      <div><label for="am-rname">Full Name</label><input id="am-rname" name="name" required maxlength="80" placeholder="e.g. Ravi Menon"></div>
+      <div><label for="am-remail">Email</label><input id="am-remail" name="email" type="email" required placeholder="you@example.com"></div>
+      <div><label for="am-rpw">Password</label><input id="am-rpw" name="password" type="password" minlength="6" required placeholder="Min. 6 characters"></div>
+      <div class="two">
+        <div><label for="am-dist">District</label><select id="am-dist" name="district" required></select></div>
+        <div><label for="am-panch">Sub-District / Panchayath</label><select id="am-panch" name="panchayath" disabled><option value="">Select district first</option></select></div>
+      </div>
+      <button class="btn block" type="submit">Create Account</button>
+    </form>
+    ${state.user ? `<div class="row section"><button type="button" class="btn danger small block" id="modal-logout">Sign out (${esc(state.user.email)})</button></div>` : ''}`);
+
+  const errEl = $('#am-err');
+  const setErr = (m) => { errEl.textContent = m; errEl.hidden = !m; };
+  window.bindDistrictPair?.($('#am-dist'), $('#am-panch'), { extraDistricts: state.meta.districts || [] });
+
+  $('#am-tabs')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-am]'); if (!b) return;
+    const isReg = b.dataset.am === 'register';
+    [...$('#am-tabs').children].forEach((x) => x.classList.toggle('active', x === b));
+    $('#am-login').hidden = isReg;
+    $('#am-register').hidden = !isReg;
+    setErr('');
+  });
+
+  $('#am-login')?.addEventListener('submit', async (e) => {
+    e.preventDefault(); setErr('');
+    const f = e.target;
+    try {
+      const res = await api('/login', { method: 'POST', body: { email: f.email.value.trim(), password: f.password.value } });
+      closeModal(); await authDone(res);
+    } catch (err) { setErr(err.message); }
+  });
+
+  $('#am-register')?.addEventListener('submit', async (e) => {
+    e.preventDefault(); setErr('');
+    const f = e.target;
+    if (!f.name.value.trim() || !f.email.value.trim() || f.password.value.length < 6 || !f.district.value) {
+      return setErr('Fill in your name, email, password (6+ chars), and District.');
+    }
+    try {
+      const res = await api('/register', {
+        method: 'POST',
+        body: { role: 'user', name: f.name.value.trim(), email: f.email.value.trim(), password: f.password.value, district: f.district.value, panchayath: f.panchayath.value },
+      });
+      closeModal(); await authDone(res);
+    } catch (err) { setErr(err.message); }
+  });
+
   $('#modal-body').addEventListener('click', async (e) => {
     const opt = e.target.closest('[data-demo-email]');
     if (opt) {
-      opt.disabled = true;
+      opt.disabled = true; setErr('');
       try {
-        const res = await api('/login', { method: 'POST', body: { email: opt.dataset.demoEmail, password: 'demo1234' } });
-        closeModal();
-        await authDone(res);
-      } catch (err) {
-        opt.disabled = false;
-        toast(err.message === 'Wrong email or password' ? 'Demo account not seeded yet — run npm run seed or register it manually.' : err.message, true);
-      }
+        const res = await api('/login', { method: 'POST', body: { email: opt.dataset.demoEmail, password: opt.dataset.demoPw || 'demo1234' } });
+        closeModal(); await authDone(res);
+      } catch (err) { opt.disabled = false; setErr(err.message); }
       return;
     }
     if (e.target.closest('#modal-logout')) { closeModal(); logout(); }
@@ -413,7 +527,7 @@ async function renderRightRail(isFeed) {
         </div>
         <div class="row" style="margin-top:.75rem;gap:.5rem">
           <a class="btn small" style="flex:1" href="#/login">Sign in</a>
-          <button type="button" class="btn secondary small" id="rail-switch">Switch Role</button>
+          <button type="button" class="btn secondary small" id="rail-switch">Create account</button>
         </div>
       </div>`;
   rail.innerHTML = `${userCard}
@@ -428,7 +542,7 @@ async function renderRightRail(isFeed) {
     const list = [];
     const seen = new Set(u ? [u.id] : []);
     for (const p of [...mentors, ...dir]) {
-      if (!p?.id || seen.has(p.id) || p.role === 'consumer' || p.role === 'developer') continue;
+      if (!p?.id || seen.has(p.id) || ['consumer', 'developer', 'admin'].includes(p.role)) continue;
       seen.add(p.id);
       list.push(p);
       if (list.length >= 5) break;
@@ -436,10 +550,10 @@ async function renderRightRail(isFeed) {
     const host = $('#rail-people');
     if (!host) return;
     host.innerHTML = list.length ? list.map((p) => `
-      <a class="rail-person" href="${['farmer', 'mentor', 'vendor'].includes(p.role) ? `#/farmer/${esc(p.id)}` : '#/community/directory'}">
+      <a class="rail-person" href="${['user', 'farmer', 'mentor', 'vendor'].includes(p.role) ? `#/farmer/${esc(p.id)}` : '#/community/directory'}">
         ${avatar(p, 'sm')}
-        <span class="main"><b${ml(p.name)}>${esc(p.name)}</b><span>${esc(ROLE_LABEL[p.role] || p.role)} · ${esc(p.subDistrict || p.district)}</span></span>
-        ${p.open ? '<span class="tag badge-expert">Mentor</span>' : ''}
+        <span class="main"><b${ml(p.name)}>${esc(p.name)}</b><span>${esc(ROLE_LABEL[p.role] || p.role)} · ${esc(p.panchayath || p.subDistrict || p.district)}</span></span>
+        ${p.is_mentor || p.isMentor || p.open ? '<span class="tag badge-expert">Mentor</span>' : ''}
       </a>`).join('') : '<span class="muted small">No suggestions yet.</span>';
   } catch {
     const host = $('#rail-people');
@@ -448,8 +562,8 @@ async function renderRightRail(isFeed) {
 }
 
 function renderChrome() {
-  const seg = location.hash.replace(/^#\/?/, '').split('/')[0] || 'feeds';
-  const cur = { messages: 'community', farmer: 'community', farm: 'hub', work: 'hub', officer: 'inbox', register: 'login' }[seg] || seg;
+  const seg = location.hash.replace(/^#\/?/, '').split(/[/?]/)[0] || 'feeds';
+  const cur = { messages: 'community', farmer: 'community', farm: 'hub', work: 'hub', officer: 'inbox', register: 'login', learn: 'knowledge' }[seg] || seg;
   applySettings();
 
   $('#tabbar').innerHTML = mobileNavItems().map(([k, ico, label, badge]) => {
@@ -462,7 +576,7 @@ function renderChrome() {
   const u = state.user;
   const nb = $('#notif-btn'), nd = $('#notif-dot');
   if (nb && nd) {
-    nb.href = ['farmer', 'mentor', 'vendor', 'officer'].includes(u?.role) ? '#/inbox' : '#/feeds';
+    nb.href = ['user', 'farmer', 'mentor', 'vendor', 'officer'].includes(u?.role) ? '#/inbox' : '#/feeds';
     const count = (state.unread || 0) + (state.community.attention || 0);
     nd.hidden = !count;
     if (count) nd.textContent = count > 9 ? '9+' : String(count);
@@ -477,7 +591,7 @@ function renderChrome() {
       ${icon(ico)}<span>${label}</span>${badge ? `<span class="count">${badge}</span>` : ''}</a>`;
   }).join('');
   $('#side-create')?.addEventListener('click', () => composeSheet(() => {
-    if (['feeds', 'reels', 'account', 'farmer'].includes(cur)) route();
+    if (['feeds', 'account', 'farmer'].includes(cur)) route();
   }));
 
   const sf = $('#sidebar-footer');
@@ -486,13 +600,13 @@ function renderChrome() {
     sf.innerHTML = `<a class="user-pill" href="#/account" title="${esc(u.name)}">${avatar(u, 'sm')}
       <span class="user-pill-info"><span class="user-pill-name"${ml(u.name)}>${esc(u.name)}</span>
         <span class="user-pill-meta">${esc(roleName)} · ${esc(u.district)}</span></span>${icon('chevron')}</a>
-      <button type="button" class="btn secondary small block" id="side-switch">${icon('switch')}<span>Switch Role</span></button>
+      <button type="button" class="btn secondary small block" id="side-switch">${icon('account')}<span>Account / Sign In</span></button>
       ${state.installEvent ? `<button class="btn secondary small block" id="side-install">${icon('install')}Install App</button>` : ''}`;
     $('#side-switch')?.addEventListener('click', openSwitchRoleModal);
     $('#side-install')?.addEventListener('click', promptInstall);
   } else {
     sf.innerHTML = `<a class="btn small block" href="#/login">Sign in / Join root</a>
-      <button type="button" class="btn secondary small block" id="side-switch">${icon('switch')}<span>Switch Role</span></button>
+      <button type="button" class="btn secondary small block" id="side-switch">${icon('account')}<span>Account / Sign In</span></button>
       ${state.installEvent ? `<button class="btn secondary small block" id="side-install">${icon('install')}Install App</button>` : ''}`;
     $('#side-switch')?.addEventListener('click', openSwitchRoleModal);
     $('#side-install')?.addEventListener('click', promptInstall);
@@ -500,7 +614,7 @@ function renderChrome() {
 
   const pill = $('#msg-pill');
   if (pill) {
-    const showPill = u && ['farmer', 'mentor', 'officer'].includes(u.role) && seg !== 'messages';
+    const showPill = u && ['user', 'farmer', 'mentor', 'officer'].includes(u.role) && seg !== 'messages';
     pill.hidden = !showPill;
     if (showPill) {
       const cnt = state.community.attention || 0;
@@ -517,48 +631,104 @@ const views = {
 
   async market() {
     const cats = ['Fruits', 'Vegetables', 'Grains', 'Seeds', 'Agri-Rentals'];
-    let cat = '', seedsCorner = false, district = '', subDistrict = '';
-    const ds = state.meta.districts || [];
-    const sds = state.meta.subDistricts || [];
+    let cat = '', seedsCorner = false, district = '', subDistrict = '', sort = 'newest';
+    const isSeller = ['user', 'farmer', 'vendor', 'mentor'].includes(state.user?.role);
     view.innerHTML = `
-      <section class="hero">
-        <h1>Direct-to-Farmer Marketplace</h1>
-        <p>Fresh produce, native seeds, and agri-rentals with transparent escrow.</p>
-        <div class="trust"><span>${icon('shield')}${online() ? 'Razorpay test-mode escrow' : 'Demo escrow'}</span><a href="#/ledger">${icon('ledger')}Blockchain-verified</a><span>${icon('seed')}Seed Sellers Corner</span></div>
+      <section class="hero market-hero">
+        <div class="row spread" style="align-items:flex-start;gap:.75rem;flex-wrap:wrap">
+          <div>
+            <h1>Direct-to-Farmer Marketplace</h1>
+            <p>Fresh produce, native seeds, and agri-rentals with transparent escrow &amp; COD.</p>
+          </div>
+          <div class="row" style="gap:.45rem">
+            ${isSeller ? `<button type="button" class="btn secondary small" id="mkt-add-prod">${icon('plus')}Add Product</button>` : ''}
+            <button type="button" class="btn small cart-pill-btn" id="cart-btn" aria-label="Open shopping cart">
+              ${icon('cart')}<span>Cart</span><span class="cart-badge" id="cart-badge" hidden>0</span>
+            </button>
+          </div>
+        </div>
+        <div class="trust"><span>${icon('shield')}${online() ? 'Razorpay test-mode escrow' : 'Escrow &amp; COD'}</span><a href="#/ledger">${icon('ledger')}Blockchain-verified</a><a href="#/orders">${icon('orders')}My Orders</a></div>
       </section>
       <div class="section search">${icon('search')}<input id="q" type="search" placeholder="Search fruits, vegetables, seeds, tractors, or farmer…" aria-label="Search marketplace"></div>
-      <div class="filter-bar">
-        <select id="mdist" aria-label="Filter by district"><option value="">All districts</option>${ds.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('')}</select>
-        <select id="msdist" aria-label="Filter by sub-district"><option value="">All sub-districts</option>${sds.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('')}</select>
+      <div class="filter-bar market-filters">
+        <select id="mdist" aria-label="Filter by district"></select>
+        <select id="msdist" aria-label="Filter by sub-district"></select>
+        <select id="msort" aria-label="Sort listings">
+          <option value="newest">Sort: Newest</option>
+          <option value="price_asc">Price: Low to High</option>
+          <option value="price_desc">Price: High to Low</option>
+        </select>
       </div>
       <div class="chips" id="cats" role="tablist">
         <button data-cat="" class="active">All</button>
         ${cats.map((c) => `<button data-cat="${esc(c)}">${c === 'Seeds' ? icon('seed') : c === 'Agri-Rentals' ? icon('work') : ''}${c}</button>`).join('')}
         <button data-seeds="1">${icon('award')}Seed Sellers Corner</button>
       </div>
-      <div id="products" class="grid section"></div>`;
+      <div id="mkt-region-note" class="card region-note section" hidden></div>
+      <div id="products" class="grid section"></div>
+      <div id="mkt-fallback-wrap" class="section" hidden>
+        <div class="kerala-divider"><span>Available Across Kerala</span></div>
+        <div id="products-fallback" class="grid"></div>
+      </div>`;
+    syncCartBadge();
+    $('#cart-btn')?.addEventListener('click', openCartDrawer);
+    $('#mkt-add-prod')?.addEventListener('click', () => addProductModal(() => load()));
+
     const load = async () => {
-      const list = await api('/products?' + new URLSearchParams({
-        q: $('#q').value, ...(cat && { category: cat }), ...(seedsCorner && { seedsCorner: '1' }),
+      const noteEl = $('#mkt-region-note');
+      const fbWrap = $('#mkt-fallback-wrap');
+      const fbGrid = $('#products-fallback');
+      const qs = new URLSearchParams({
+        q: $('#q').value, sort,
+        ...(cat && { category: cat }), ...(seedsCorner && { seedsCorner: '1' }),
         ...(district && { district }), ...(subDistrict && { subDistrict }),
-      }));
-      $('#products').innerHTML = list.length ? list.map(productCard).join('')
-        : `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('search')}</span>No listings match yet.</div>`;
+      });
+      const list = await api('/listings?' + qs);
+      noteEl.hidden = true;
+      fbWrap.hidden = true;
+      fbGrid.innerHTML = '';
+
+      if (list.length) {
+        $('#products').innerHTML = list.map(productCard).join('');
+      } else if (district || subDistrict) {
+        const locLabel = [subDistrict, district].filter(Boolean).join(', ');
+        $('#products').innerHTML = '';
+        noteEl.hidden = false;
+        noteEl.innerHTML = `<span>No listings in <b>${esc(locLabel)}</b> yet — showing products available across Kerala below.</span>`;
+        const allList = await api('/listings?' + new URLSearchParams({ sort, ...(cat && { category: cat }), ...(seedsCorner && { seedsCorner: '1' }) }));
+        if (allList.length) {
+          fbWrap.hidden = false;
+          fbGrid.innerHTML = allList.map(productCard).join('');
+        }
+      } else {
+        $('#products').innerHTML = `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('search')}</span>No listings match yet.</div>`;
+      }
     };
+
+    if (window.bindDistrictPair) {
+      window.bindDistrictPair($('#mdist'), $('#msdist'), {
+        initialDistrict: '',
+        initialSubDistrict: '',
+        extraDistricts: state.meta.districts || [],
+        allOption: true,
+        onChange: (dVal, sVal) => { district = dVal; subDistrict = sVal; load(); },
+      });
+    }
     let t;
-    $('#q').addEventListener('input', () => { clearTimeout(t); t = setTimeout(load, 250); });
-    $('#mdist').addEventListener('change', (e) => { district = e.target.value; load(); });
-    $('#msdist').addEventListener('change', (e) => { subDistrict = e.target.value; load(); });
+    $('#q').addEventListener('input', () => { clearTimeout(t); t = setTimeout(load, 220); });
+    $('#msort').addEventListener('change', (e) => { sort = e.target.value; load(); });
     $('#cats').addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b) return;
       if (b.dataset.seeds) { seedsCorner = true; cat = ''; } else { seedsCorner = false; cat = b.dataset.cat || ''; }
       [...$('#cats').children].forEach((x) => x.classList.toggle('active', x === b));
       load();
     });
-    $('#products').addEventListener('click', (e) => {
+    const onCardClick = (e) => {
       const c = e.target.closest('[data-product]');
       if (c) showProduct(c.dataset.product).catch((err) => toast(err.message, true));
-    });
+    };
+    $('#products').addEventListener('click', onCardClick);
+    $('#products-fallback').addEventListener('click', onCardClick);
     await load();
   },
 
@@ -656,36 +826,16 @@ const views = {
 
   async register() {
     if (state.user) return (location.hash = '#/account');
-    const roleHints = {
-      farmer: 'District and Sub-District are required so local Krishi Bhavan stories and Nearby Farmers Discovery match your area.',
-      consumer: 'Choose your district to discover fresh local produce, heirloom seeds, and nearby farm deliveries.',
-      officer: 'Your selected District & Sub-District define your assigned Krishi Bhavan office and local outreach scope.',
-      mentor: 'Share your district and expertise so beginner farmers in your region can connect with you.',
-      vendor: 'List your district & store location so farmers nearby find your seeds, tools, and rental equipment.',
-      developer: 'Developer access unlocks live system status, blockchain integrity checks, and UI settings.',
-    };
     view.innerHTML = authShellHtml('register', `
       <div class="auth-head">
         <h1>Create your root account</h1>
-        <p>Join Kerala’s farmer, marketplace, and Krishi Bhavan network.</p>
+        <p>One unified account to buy, sell, share updates, and chat in Kerala’s farming community.</p>
       </div>
       <div id="auth-alert" class="auth-alert" role="alert" hidden></div>
       <form class="form" id="f" novalidate>
-        <div class="field">
-          <label>I am joining as</label>
-          <div class="auth-roles" id="roles" role="radiogroup" aria-label="Account role">
-            <button type="button" data-role="farmer" class="active">${icon('farm')}<span>Farmer</span></button>
-            <button type="button" data-role="consumer">${icon('market')}<span>Buyer</span></button>
-            <button type="button" data-role="officer">${icon('office')}<span>Krishi Bhavan Officer</span></button>
-            <button type="button" data-role="mentor">${icon('mentor')}<span>Mentor / Expert</span></button>
-            <button type="button" data-role="vendor">${icon('seed')}<span>Seed &amp; Equip Seller</span></button>
-            <button type="button" data-role="developer">${icon('code')}<span>Developer</span></button>
-          </div>
-          <input type="hidden" name="role" id="role" value="farmer">
-        </div>
-        <div class="role-hint" id="role-hint">${icon('shield')}<span>${roleHints.farmer}</span></div>
+        <input type="hidden" name="role" value="user">
         <div class="field" data-field="name">
-          <label for="name">Full name</label>
+          <label for="name">Full Name</label>
           <div class="field-wrap">
             <span class="fi">${icon('account')}</span>
             <input id="name" name="name" required maxlength="80" autocomplete="name" placeholder="e.g. Ravi Menon">
@@ -693,7 +843,7 @@ const views = {
           <span class="field-err" data-err="name"></span>
         </div>
         <div class="loc-bar">
-          <span class="muted small" id="loc-heading" style="font-weight:700">Farm Location (Kerala)</span>
+          <span class="muted small" style="font-weight:700">Your Location (Kerala)</span>
           <button type="button" class="loc-btn" id="reg-use-loc">${icon('crosshair')}Use My Location</button>
         </div>
         <div class="two">
@@ -706,46 +856,13 @@ const views = {
             <span class="field-err" data-err="district"></span>
           </div>
           <div class="field" data-field="subDistrict">
-            <label for="subDistrict"><span id="sub-lbl">Sub-District / Block</span> <span id="sub-req">*</span></label>
+            <label for="subDistrict">Sub-District / Panchayath <span aria-hidden="true">*</span></label>
             <div class="field-wrap">
               <span class="fi">${icon('office')}</span>
-              <select id="subDistrict" name="subDistrict" disabled><option value="">Select district first</option></select>
+              <select id="subDistrict" name="panchayath" disabled><option value="">Select district first</option></select>
             </div>
             <span class="field-err" data-err="subDistrict"></span>
           </div>
-        </div>
-        <div class="field">
-          <label for="place">Exact Place / Panchayat / Ward <span class="muted">(optional)</span></label>
-          <div class="field-wrap">
-            <span class="fi">${icon('pin')}</span>
-            <input id="place" name="place" maxlength="100" placeholder="e.g. Athirappilly Rd, Ward 4">
-          </div>
-        </div>
-        <div id="farm-row" class="form" style="gap:.8rem">
-          <div class="field">
-            <label for="farmName" id="farm-lbl">Farm name <span class="muted">(optional)</span></label>
-            <div class="field-wrap"><span class="fi">${icon('leaf')}</span><input id="farmName" name="farmName" maxlength="80" placeholder="e.g. Menon Organic Farm"></div>
-          </div>
-          <div class="two">
-            <div class="field">
-              <label for="years">Years experience</label>
-              <div class="field-wrap"><span class="fi">${icon('award')}</span><input id="years" name="yearsFarming" type="number" inputmode="numeric" min="0" max="80" step="1" placeholder="e.g. 12"></div>
-            </div>
-            <div class="field">
-              <label for="crops" id="crops-lbl">Primary crops <span class="muted">(optional)</span></label>
-              <div class="field-wrap"><span class="fi">${icon('seed')}</span><input id="crops" name="crops" placeholder="Paddy, banana, pepper"></div>
-            </div>
-          </div>
-        </div>
-        <div class="field" id="code-row" data-field="officerCode" hidden>
-          <label for="officerCode">Krishi Bhavan Officer code *</label>
-          <div class="field-wrap"><span class="fi">${icon('key')}</span><input id="officerCode" name="officerCode" placeholder="Ask your department admin"></div>
-          <span class="field-err" data-err="officerCode"></span>
-        </div>
-        <div class="field" id="dev-code-row" data-field="developerCode" hidden>
-          <label for="developerCode">Developer access code *</label>
-          <div class="field-wrap"><span class="fi">${icon('code')}</span><input id="developerCode" name="developerCode" placeholder="e.g. ROOT-DEV"></div>
-          <span class="field-err" data-err="developerCode"></span>
         </div>
         <div class="field" data-field="email">
           <label for="email">Email address</label>
@@ -765,9 +882,15 @@ const views = {
           <span class="field-err" data-err="password"></span>
         </div>
         <button class="btn block" type="submit" id="auth-submit"><span class="btn-lbl">Create account</span></button>
-        ${online() ? '' : '<p class="small muted" style="margin:0;text-align:center">Buyers receive ₳ 1,000 demo wallet credit to test escrow checkout.</p>'}
       </form>
-      ${demoAccountsCardHtml()}
+      <details class="auth-demo section">
+        <summary>Demo Accounts (local testing)</summary>
+        <div class="role-grid" style="margin-top:.5rem">
+          <button type="button" class="role-opt" data-demo-email="farmer@demo.in"><span class="mi">${icon('account')}</span><span class="main"><b>Public User</b><span>Ravi Menon · Thrissur / Chalakudy</span></span>${icon('chevron')}</button>
+          <button type="button" class="role-opt" data-demo-email="officer@demo.in"><span class="mi">${icon('office')}</span><span class="main"><b>Krishi Bhavan Officer</b><span>Sreeja K · Panchayath Dashboard</span></span>${icon('chevron')}</button>
+          <button type="button" class="role-opt" data-demo-email="dev@demo.in"><span class="mi">${icon('code')}</span><span class="main"><b>Developer / Admin</b><span>Control Panel</span></span>${icon('chevron')}</button>
+        </div>
+      </details>
     `);
     bindPasswordToggles(view);
     const dSel = $('#district'), sSel = $('#subDistrict');
@@ -775,44 +898,25 @@ const views = {
     bindGeoButton($('#reg-use-loc'), dSel, sSel, (msg, kind) => showAuthAlert(msg, kind));
     bindDemoQuickButtons(view, (msg, kind) => showAuthAlert(msg, kind));
 
-    $('#roles').addEventListener('click', (e) => {
-      const b = e.target.closest('button'); if (!b) return;
-      const r = b.dataset.role;
-      $('#role').value = r;
-      [...$('#roles').children].forEach((x) => x.classList.toggle('active', x === b));
-      $('#role-hint').querySelector('span').textContent = roleHints[r] || '';
-      $('#farm-row').hidden = !['farmer', 'vendor', 'mentor'].includes(r);
-      $('#code-row').hidden = r !== 'officer';
-      $('#dev-code-row').hidden = r !== 'developer';
-      const needsSub = ['farmer', 'officer'].includes(r);
-      $('#sub-req').textContent = needsSub ? '*' : '(optional)';
-      $('#sub-lbl').textContent = r === 'officer' ? 'Assigned Block / Taluk' : 'Sub-District / Block';
-      $('#loc-heading').textContent = r === 'officer' ? 'Assigned Krishi Bhavan Scope (Kerala)' : r === 'vendor' ? 'Store / Nursery Location (Kerala)' : 'Location (Kerala)';
-      $('#farm-lbl').innerHTML = (r === 'vendor' ? 'Store / Nursery name' : r === 'mentor' ? 'Organization / Farm' : 'Farm name') + ' <span class="muted">(optional)</span>';
-      $('#crops-lbl').innerHTML = (r === 'vendor' ? 'Seeds / Equipment sold' : r === 'mentor' ? 'Areas of expertise' : 'Primary crops') + ' <span class="muted">(optional)</span>';
-    });
-
     const form = $('#f');
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       clearAuthErrors(form);
       const d = formData(form);
-      const r = d.role || 'farmer';
+      const panch = d.panchayath || d.subDistrict || '';
       let ok = true;
       if (!d.name || d.name.trim().length < 2) { setFieldError('name', 'Enter your full name'); ok = false; }
       if (!d.district) { setFieldError('district', 'Select your district'); ok = false; }
-      if (['farmer', 'officer'].includes(r) && !d.subDistrict) {
-        setFieldError('subDistrict', r === 'officer' ? 'Select your assigned block / sub-district' : 'Select your sub-district / block');
-        ok = false;
-      }
-      if (r === 'officer' && !d.officerCode?.trim()) { setFieldError('officerCode', 'Enter your Krishi Bhavan officer code'); ok = false; }
-      if (r === 'developer' && !d.developerCode?.trim()) { setFieldError('developerCode', 'Enter the developer access code'); ok = false; }
+      if (!panch) { setFieldError('subDistrict', 'Select your sub-district / Panchayath'); ok = false; }
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test((d.email || '').trim())) { setFieldError('email', 'Enter a valid email address'); ok = false; }
       if (!d.password || d.password.length < 6) { setFieldError('password', 'Password must be at least 6 characters'); ok = false; }
       if (!ok) { showAuthAlert('Please check the highlighted fields.', 'error'); return; }
       setAuthBusy(true, 'Creating account…');
       try {
-        const res = await api('/register', { method: 'POST', body: { ...d, name: d.name.trim(), email: d.email.trim() } });
+        const res = await api('/register', {
+          method: 'POST',
+          body: { role: 'user', name: d.name.trim(), email: d.email.trim(), password: d.password, district: d.district, panchayath: panch },
+        });
         localStorage.setItem('rememberEmail', d.email.trim());
         showAuthAlert(`Account created! Welcome to root, ${res.user.name}.`, 'success');
         await authDone(res, { remember: true });
@@ -827,12 +931,13 @@ const views = {
     const u = state.user;
     if (!u) return (location.hash = '#/login');
     const roleLabel = ROLE_LABEL[u.role] || u.role;
-    const showBal = ['farmer', 'vendor'].includes(u.role) || (u.role === 'consumer' && !online());
+    const showBal = ['user', 'farmer', 'vendor'].includes(u.role) || (u.role === 'consumer' && !online());
     view.innerHTML = `
       <div class="card profile"><div class="avatar" aria-hidden="true"${ml(u.name)}>${esc(initial(u.name))}</div>
-        <div style="flex:1;min-width:0"><h2 style="margin:0"${ml(u.name)}>${esc(u.name)}${u.veteran ? ` ${veteranBadge(u)}` : ''}</h2>
-          <div class="muted small">${esc(roleLabel)} · ${esc([u.place, u.subDistrict, u.district].filter(Boolean).join(', '))}</div>
+        <div style="flex:1;min-width:0"><h2 style="margin:0"${ml(u.name)}>${esc(u.name)}${roleBadge(u) ? ` ${roleBadge(u)}` : ''}${u.veteran ? ` ${veteranBadge(u)}` : ''}</h2>
+          <div class="muted small">${esc(roleLabel)} · ${esc([u.place, u.panchayath || u.subDistrict, u.district].filter(Boolean).join(', '))}</div>
           <div class="muted small">${esc(u.email)}</div>
+          ${u.is_mentor && u.mentor_specialty ? `<div class="small ok">${esc(u.mentor_scope === 'district' ? 'District Mentor' : 'Panchayath Mentor')} · ${esc(u.mentor_specialty)}</div>` : ''}
           ${u.crops?.length ? `<div class="row tags">${cropChips(u.crops)}</div>` : ''}</div>
         <div class="row" style="gap:.4rem">
           <button type="button" class="btn small" id="acct-new-vid">${icon('plus')}New Video / Post</button>
@@ -841,7 +946,6 @@ const views = {
       <div class="card section" id="acct-media-card">
         <nav class="ig-tabs" id="acct-ig-tabs" aria-label="Your content">
           <button type="button" data-gt="posts" class="active">${icon('feed')}Posts</button>
-          <button type="button" data-gt="reels">${icon('reels')}Reels</button>
           <button type="button" data-gt="saved">${icon('bookmark')}Saved</button>
         </nav>
         <div id="acct-ig-grid" class="ig-grid-host"></div>
@@ -858,16 +962,15 @@ const views = {
           }).join('')}
         </div>
       </div>
-      ${showBal ? `<div class="card section balance"><div class="mi">${icon('wallet')}</div><div><div class="muted small">${u.role === 'consumer' ? 'Demo wallet balance' : 'Earnings released from escrow'}</div>
+      ${showBal ? `<div class="card section balance"><div class="mi">${icon('wallet')}</div><div><div class="muted small">${u.role === 'consumer' ? 'Demo wallet balance' : 'Wallet &amp; escrow earnings'}</div>
         <div class="price" style="font-size:1.6rem">${money(u.balance)}</div></div></div>` : ''}
       <div class="card flush section menu">
-        ${['farmer', 'mentor', 'vendor'].includes(u.role) ? `<a href="#/farmer/${u.id}"><span class="mi">${icon('account')}</span><span>Public profile &amp; saved posts</span>${icon('chevron', 'chev')}</a>` : ''}
-        ${['farmer', 'mentor', 'officer'].includes(u.role) ? `<a href="#/messages"><span class="mi">${icon('message')}</span><span>Messages</span>${state.community.attention ? `<span class="count">${state.community.attention}</span>` : ''}${icon('chevron', 'chev')}</a>` : ''}
-        ${u.role === 'consumer' ? `<a href="#/orders"><span class="mi">${icon('orders')}</span><span>My Orders &amp; Escrow Status</span>${icon('chevron', 'chev')}</a>` : ''}
-        ${['farmer', 'vendor'].includes(u.role) ? `<a href="#/hub"><span class="mi">${icon('work')}</span><span>Seller &amp; Work Hub</span>${icon('chevron', 'chev')}</a>` : ''}
-        ${u.role === 'officer' ? `<a href="#/inbox"><span class="mi">${icon('office')}</span><span>Krishi Bhavan Dashboard</span>${icon('chevron', 'chev')}</a>` : ''}
-        ${u.role === 'developer' ? `<a href="#/developer"><span class="mi">${icon('code')}</span><span>Developer Control Panel</span>${icon('chevron', 'chev')}</a>` : ''}
-        <a href="#/community/directory"><span class="mi">${icon('users')}</span><span>Nearby farmers directory</span>${icon('chevron', 'chev')}</a>
+        ${isOfficerUser(u) ? `<a href="#/inbox" style="background:var(--green-soft);font-weight:700"><span class="mi">${icon('office')}</span><span>Open Krishi Bhavan Dashboard</span>${icon('chevron', 'chev')}</a>` : ''}
+        ${isAdminUser(u) ? `<a href="#/admin" style="background:var(--green-soft);font-weight:700"><span class="mi">${icon('code')}</span><span>Admin Control Panel</span>${icon('chevron', 'chev')}</a>` : ''}
+        <a href="#/farmer/${u.id}"><span class="mi">${icon('account')}</span><span>Public profile &amp; saved posts</span>${icon('chevron', 'chev')}</a>
+        <a href="#/community"><span class="mi">${icon('message')}</span><span>Community Chats &amp; Groups</span>${state.community.attention ? `<span class="count">${state.community.attention}</span>` : ''}${icon('chevron', 'chev')}</a>
+        <a href="#/orders"><span class="mi">${icon('orders')}</span><span>My Orders</span>${icon('chevron', 'chev')}</a>
+        <a href="#/hub"><span class="mi">${icon('work')}</span><span>Seller &amp; Work Hub</span>${icon('chevron', 'chev')}</a>
         <button id="profile-btn"><span class="mi">${icon('edit')}</span><span>Edit profile &amp; location</span>${icon('chevron', 'chev')}</button>
         <button id="wallet-btn"><span class="mi">${icon('key')}</span><span>Blockchain wallet</span>${icon('chevron', 'chev')}</button>
         <a href="#/ledger"><span class="mi">${icon('ledger')}</span><span>Ledger explorer</span>${icon('chevron', 'chev')}</a>
@@ -917,7 +1020,7 @@ const views = {
   },
 
   async hub(tab = '') {
-    const isSeller = ['farmer', 'vendor'].includes(state.user?.role);
+    const isSeller = ['user', 'farmer', 'vendor', 'mentor'].includes(state.user?.role);
     const defaultTab = isSeller ? 'store' : 'work';
     const curTab = ['store', 'orders', 'work'].includes(tab) ? tab : defaultTab;
     if (['store', 'orders'].includes(curTab) && !isSeller) return (location.hash = '#/hub/work');
@@ -931,46 +1034,99 @@ const views = {
         <div><h1>${isSeller ? 'Seller &amp; Work Hub' : 'Agricultural Work &amp; Labor Supply'}</h1>
           <p class="muted small">${isSeller ? `${esc(state.user.farmName || state.user.name)} · ${esc([state.user.subDistrict, state.user.district].filter(Boolean).join(', '))}` : 'Find skilled farm crews, harvesters, and drone/spraying teams near you.'}</p></div>
         ${curTab === 'store' && isSeller ? `<button class="btn fab" id="add-prod">${icon('plus')}New listing</button>` : ''}
-        ${curTab === 'work' && ['farmer', 'vendor', 'mentor', 'officer'].includes(state.user?.role) ? `<button class="btn fab" id="add-work">${icon('plus')}Post work service</button>` : ''}
+        ${curTab === 'work' && ['user', 'farmer', 'vendor', 'mentor', 'officer'].includes(state.user?.role) ? `<button class="btn fab" id="add-work">${icon('plus')}Post work service</button>` : ''}
       </div>
       ${tabs.length > 1 ? `<nav class="segmented" aria-label="Hub sections">${tabs.map(([k, l, ico]) => `<a href="#/hub/${k}" class="${k === curTab ? 'active' : ''}" ${k === curTab ? 'aria-current="page"' : ''}>${icon(ico)}${l}</a>`).join('')}</nav>` : ''}
       <div id="hub-body" class="section"></div>`;
 
     const body = $('#hub-body');
     if (curTab === 'store') {
-      const [products, orders] = await Promise.all([api(`/products?farmer=${state.user.id}`), api('/orders')]);
-      const held = orders.filter((o) => ['PLACED', 'SHIPPED'].includes(o.status)).reduce((s, o) => s + o.total, 0);
-      const todo = orders.filter((o) => o.status === 'PLACED').length;
+      const [products, sellerData] = await Promise.all([api(`/products?farmer=${state.user.id}`), api('/orders/seller')]);
+      const sum = sellerData.summary || { totalSales: 0, activeListings: 0, pendingOrders: 0, completedOrders: 0 };
       body.innerHTML = `
         <div class="stats">
-          <div class="card stat"><div class="k">Released</div><div class="v">${money(state.user.balance)}</div></div>
-          <div class="card stat"><div class="k">In escrow</div><div class="v">${money(held)}</div></div>
-          <div class="card stat"><div class="k">To ship</div><div class="v">${todo}</div></div>
-          <div class="card stat"><div class="k">Active listings</div><div class="v">${products.filter((p) => p.active).length}</div></div>
+          <div class="card stat"><div class="k">Total Sales</div><div class="v">${money(sum.totalSales)}</div></div>
+          <div class="card stat"><div class="k">Active Listings</div><div class="v">${sum.activeListings}</div></div>
+          <div class="card stat"><div class="k">Pending Orders</div><div class="v">${sum.pendingOrders}</div></div>
+          <div class="card stat"><div class="k">Completed Orders</div><div class="v">${sum.completedOrders}</div></div>
         </div>
-        <h2 class="section">My store listings</h2>
-        <div class="list two-col">${products.length ? products.map((p) => `
-          <div class="card item"><div class="top"><div class="ico">${p.photos?.[0] ? `<img src="${esc(p.photos[0])}" alt="" style="width:46px;height:46px;object-fit:cover;border-radius:12px">` : productEmoji(p)}</div>
-            <div class="main"><b>${esc(p.name)}</b> <span class="tag grey">${esc(p.category)}</span> ${p.active ? '' : '<span class="tag grey">Hidden</span>'}
-              <div class="muted small">${money(p.price)} / ${esc(p.unit)} · ${p.stock} ${esc(p.unit)} left${p.organic ? ' · organic' : ''}</div>
-              ${harvestTag(p.harvestDate)}</div></div>
-            <div class="actions"><button class="btn secondary small" data-edit="${p.id}">${icon('edit')}Edit</button>
-              <button class="btn secondary small" data-toggle="${p.id}" data-active="${p.active}">${p.active ? icon('hide') + 'Hide' : icon('show') + 'Relist'}</button></div></div>`).join('')
+        <h2 class="section">My Products Manager</h2>
+        <div class="list two-col">${products.length ? products.map((p) => {
+          const outOfStock = !p.active || p.stock <= 0;
+          return `<div class="card item seller-prod-card">
+            <div class="top">
+              <div class="ico">${p.photos?.[0] ? `<img src="${esc(p.photos[0])}" alt="" style="width:52px;height:52px;object-fit:cover;border-radius:12px">` : productEmoji(p)}</div>
+              <div class="main">
+                <div class="row spread" style="gap:.35rem">
+                  <b>${esc(p.name)}</b>
+                  <span class="tag ${outOfStock ? 'amber' : ''}">${p.stock <= 0 ? 'Out of Stock' : p.active ? 'Active' : 'Hidden'}</span>
+                </div>
+                <div class="muted small">${esc(p.category)} · ${money(p.price)} / ${esc(p.unit)} · <b>${p.stock}</b> ${esc(p.unit)} left</div>
+                <div class="muted small">${esc([p.subDistrict, p.district].filter(Boolean).join(', '))}${p.organic ? ' · Organic' : ''}</div>
+              </div>
+            </div>
+            <div class="actions">
+              <button class="btn secondary small" data-edit="${p.id}">${icon('edit')}Edit</button>
+              <button class="btn secondary small" data-stock="${p.id}">Update Stock</button>
+              <button class="btn secondary small" data-toggle="${p.id}" data-active="${p.active}">${p.active ? icon('hide') + 'Hide' : icon('show') + 'Relist'}</button>
+              <button class="btn danger small" data-del-prod="${p.id}">${icon('trash')}Delete</button>
+            </div>
+          </div>`;
+        }).join('')
           : `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('farm')}</span>List produce, grains, seeds, or agri-rentals to start selling.</div>`}</div>`;
-      $('#add-prod')?.addEventListener('click', addProductModal);
+      $('#add-prod')?.addEventListener('click', () => addProductModal(() => route()));
       body.addEventListener('click', async (e) => {
         const b = e.target.closest('button'); if (!b) return;
         try {
           if (b.dataset.toggle) { await api(`/products/${b.dataset.toggle}`, { method: 'PATCH', body: { active: b.dataset.active !== 'true' } }); route(); }
           if (b.dataset.edit) editProductModal(products.find((p) => p.id === b.dataset.edit));
+          if (b.dataset.stock) {
+            const prod = products.find((p) => p.id === b.dataset.stock);
+            if (!prod) return;
+            openModal(`<h2>Update Stock</h2><p class="muted small">${esc(prod.name)} (${esc(prod.unit)})</p>
+              <form class="form" id="stk-f">
+                <div><label for="stk-in">Available stock</label><input id="stk-in" name="stock" type="number" min="0" step="any" required value="${prod.stock}"></div>
+                <button class="btn block" type="submit">Save stock</button>
+              </form>`);
+            onSubmit($('#stk-f'), async (d) => {
+              await api(`/listings/${prod.id}`, { method: 'PUT', body: { stock: Number(d.stock) } });
+              closeModal(); toast('Stock updated'); route();
+            });
+          }
+          if (b.dataset.delProd && confirm('Delete this listing permanently?')) {
+            await api(`/listings/${b.dataset.delProd}`, { method: 'DELETE' });
+            toast('Listing deleted'); route();
+          }
         } catch (err) { toast(err.message, true); }
       });
     } else if (curTab === 'orders') {
-      const orders = await api('/orders');
-      body.innerHTML = `<div class="list two-col">${orders.length ? orders.map((o) => orderItem(o, 'farmer')).join('') : `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('orders')}</span>No orders yet.</div>`}</div>`;
+      const sellerData = await api('/orders/seller');
+      const orders = sellerData.orders || [];
+      const sum = sellerData.summary || { totalSales: 0, activeListings: 0, pendingOrders: 0, completedOrders: 0 };
+      body.innerHTML = `
+        <div class="stats">
+          <div class="card stat"><div class="k">Total Sales</div><div class="v">${money(sum.totalSales)}</div></div>
+          <div class="card stat"><div class="k">Active Listings</div><div class="v">${sum.activeListings}</div></div>
+          <div class="card stat"><div class="k">Pending Orders</div><div class="v">${sum.pendingOrders}</div></div>
+          <div class="card stat"><div class="k">Completed Orders</div><div class="v">${sum.completedOrders}</div></div>
+        </div>
+        <h2 class="section">Incoming Orders &amp; Deals</h2>
+        <div class="list two-col">${orders.length ? orders.map((o) => orderItem(o, 'farmer')).join('') : `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('orders')}</span>No incoming orders yet.</div>`}</div>`;
       body.addEventListener('click', async (e) => {
-        const b = e.target.closest('button[data-action]'); if (!b) return;
-        try { await orderAction(b.dataset.order, b.dataset.action); } catch (err) { toast(err.message, true); }
+        const b = e.target.closest('button[data-next-status]');
+        if (b) {
+          b.disabled = true;
+          try {
+            await api(`/orders/${b.dataset.order}/status`, { method: 'PATCH', body: { status: b.dataset.nextStatus } });
+            toast(`Order updated to ${b.dataset.nextStatus}`);
+            await refreshUser(); route();
+          } catch (err) { toast(err.message, true); b.disabled = false; }
+          return;
+        }
+        const legacy = e.target.closest('button[data-action]');
+        if (legacy) {
+          try { await orderAction(legacy.dataset.order, legacy.dataset.action); } catch (err) { toast(err.message, true); }
+        }
       });
     } else {
       await workDirectoryView(body);
@@ -981,10 +1137,12 @@ const views = {
   async work() { return views.hub('work'); },
 
   async orders() {
-    if (!requireRole('consumer')) return;
-    const orders = await api('/orders');
-    view.innerHTML = `<h1>My Orders</h1>
-      <p class="muted small">Your payment is held in escrow and released to the seller only after you confirm delivery.</p>
+    if (!state.user) return (location.hash = '#/login');
+    const orders = await api('/orders/buyer');
+    view.innerHTML = `<div class="page-head">
+      <div><h1>My Orders</h1><p class="muted small">Track live order progress from Pending to Delivered.</p></div>
+      <a class="btn secondary small" href="#/market">${icon('market')}Browse Market</a>
+    </div>
       <div class="list two-col section">${orders.length ? orders.map((o) => orderItem(o, 'consumer')).join('')
         : `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('market')}</span>No orders yet.<br><a class="btn section" href="#/market">Browse marketplace</a></div>`}</div>`;
     view.addEventListener('click', async (e) => {
@@ -992,7 +1150,11 @@ const views = {
       b.disabled = true;
       try {
         if (b.dataset.action === 'pay') await payOrder(orders.find((o) => o.id === b.dataset.order));
-        else await orderAction(b.dataset.order, b.dataset.action);
+        else if (b.dataset.action === 'confirm-delivery') {
+          await api(`/orders/${b.dataset.order}/status`, { method: 'PATCH', body: { status: 'DELIVERED' } });
+          toast('Delivery confirmed!');
+          await refreshUser(); route();
+        } else await orderAction(b.dataset.order, b.dataset.action);
       } catch (err) { toast(err.message, true); } finally { b.disabled = false; }
     });
   },
@@ -1071,7 +1233,49 @@ const views = {
 
     if (curTab === 'directory') {
       bindCompose(() => route());
-      await directoryView(body);
+      const scopeLabel = [state.user.panchayath || state.user.subDistrict, state.user.district].filter(Boolean).join(', ');
+      body.innerHTML = `<div class="card" style="margin-bottom:.75rem;padding:.75rem .9rem">
+        <div class="row spread" style="gap:.5rem;flex-wrap:wrap">
+          <div><b>Farmers in ${esc(scopeLabel || 'your area')}</b><div class="muted small">Promote trusted local farmers to Panchayath Mentors.</div></div>
+          <input id="off-fq" type="search" placeholder="Search name or crop…" style="min-height:36px;padding:.3rem .65rem;width:210px;border:1px solid var(--line);border-radius:10px;background:var(--green-soft)">
+        </div>
+      </div>
+      <div id="off-flist" class="list two-col"></div>`;
+      const loadFarmers = async () => {
+        const q = $('#off-fq').value.trim();
+        const res = await api('/officer/farmers' + (q ? `?q=${encodeURIComponent(q)}` : ''));
+        const rows = res.farmers || [];
+        $('#off-flist').innerHTML = rows.length ? rows.map((f) => `
+          <div class="card item">
+            <div class="top">
+              ${avatar(f)}
+              <div class="main">
+                <div class="row" style="gap:.35rem"><b>${esc(f.name)}</b>${f.is_mentor ? `<span class="tag badge-expert">${icon('award')}Mentor</span>` : ''}</div>
+                <div class="muted small">${esc(f.email)} · ${esc([f.panchayath || f.subDistrict, f.district].filter(Boolean).join(', '))}</div>
+                ${f.crops?.length ? `<div class="row tags">${cropChips(f.crops)}</div>` : ''}
+                ${f.mentor_specialty ? `<div class="small muted">Specialty: <b>${esc(f.mentor_specialty)}</b></div>` : ''}
+              </div>
+            </div>
+            <div class="actions">
+              <button type="button" class="btn ${f.is_mentor ? 'secondary' : ''} small" data-toggle-mentor="${esc(f.id)}" data-cur="${f.is_mentor ? '1' : '0'}">${f.is_mentor ? 'Remove Mentor' : 'Make Mentor'}</button>
+            </div>
+          </div>`).join('')
+          : `<div class="empty card" style="grid-column:1/-1">No farmers registered in ${esc(scopeLabel)} yet.</div>`;
+      };
+      let oft;
+      $('#off-fq').addEventListener('input', () => { clearTimeout(oft); oft = setTimeout(loadFarmers, 200); });
+      body.addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-toggle-mentor]'); if (!btn) return;
+        const next = btn.dataset.cur !== '1';
+        let specialty = '';
+        if (next) specialty = prompt('Mentor specialty (optional, e.g. Paddy, Organic):') || '';
+        try {
+          await api(`/officer/mentors/${encodeURIComponent(btn.dataset.toggleMentor)}`, { method: 'POST', body: { is_mentor: next, specialty } });
+          toast(next ? 'Promoted to Panchayath Mentor!' : 'Mentor flag removed');
+          loadFarmers();
+        } catch (err) { toast(err.message, true); }
+      });
+      await loadFarmers();
       return;
     }
 
@@ -1118,7 +1322,9 @@ const views = {
 
   async officer() { return views.inbox('notices'); },
 
-  async knowledge(id) {
+  async learn(id, query) { return views.knowledge(id, query); },
+
+  async knowledge(id, query) {
     if (id) {
       const a = await api(`/knowledge/${encodeURIComponent(id)}`);
       trackInteraction('guide', { id: a.id, category: a.subtype || a.crop, tags: a.tags || [] });
@@ -1138,10 +1344,107 @@ const views = {
       bindYouTubePlayers(view);
       return;
     }
+    const focusVideoId = query?.get('video') || '';
+    const tRaw = query?.get('t');
+    let focusVideoHtml = '';
+    let focusTarget = null;
+    let resumeSec = 0;
+    let relatedVideos = [];
+    if (focusVideoId) {
+      try {
+        const allV = await api('/videos?limit=48');
+        const catalog = allV.videos || [];
+        const target = catalog.find((v) => v.videoId === focusVideoId);
+        if (target) {
+          focusTarget = target;
+          resumeSec = tRaw !== null
+            ? Math.max(0, Math.round(Number(tRaw) || 0))
+            : playbackTimestamps.get(target.videoId);
+          playbackTimestamps.set(target.videoId, resumeSec);
+          trackInteraction('video', { id: target.videoId, category: target.category, tags: target.tags || [] });
+
+          const tNorm = (x) => String(x || '').trim().toLowerCase();
+          const tCat = tNorm(target.category);
+          const tTags = new Set((target.tags || []).map(tNorm));
+          const tLang = tNorm(target.language);
+          const tDist = tNorm(target.district);
+          const tChan = tNorm(target.channelTitle || target.author?.name);
+          relatedVideos = catalog
+            .filter((v) => v.videoId !== target.videoId)
+            .map((v) => {
+              let score = 0;
+              if (tCat && tNorm(v.category) === tCat) score += 40;
+              for (const tg of (v.tags || [])) if (tTags.has(tNorm(tg))) score += 12;
+              if (tLang && tNorm(v.language) === tLang) score += 14;
+              if (tDist && tNorm(v.district) === tDist) score += 16;
+              if (tChan && tNorm(v.channelTitle || v.author?.name) === tChan) score += 18;
+              score += Math.min(10, Math.log10((v.views || 0) + 1) * 3);
+              return { v, score };
+            })
+            .sort((a, b) => b.score - a.score)
+            .slice(0, 6)
+            .map((x) => x.v);
+
+          const startParam = resumeSec > 0 ? `&start=${resumeSec}` : '';
+          const originParam = /^https?:/.test(location.origin) ? `&origin=${encodeURIComponent(location.origin)}` : '';
+          const player = target.videoUrl
+            ? `<div class="lh-full-player"><video id="lh-html5-vid" src="${esc(target.videoUrl)}" controls autoplay playsinline preload="auto"></video></div>`
+            : `<div class="lh-full-player"><iframe id="lh-yt-frame" src="https://www.youtube.com/embed/${encodeURIComponent(target.videoId)}?controls=1&autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1${startParam}${originParam}" title="${esc(target.title)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>`;
+          const author = target.author?.name || target.channelTitle || 'root Creator';
+          const tags = [...new Set([target.category, ...(target.tags || [])].filter(Boolean))];
+          const relatedHtml = relatedVideos.length ? `
+            <section class="lh-related" aria-label="Related videos">
+              <div class="fv-head"><div><h2>Related Videos</h2><p class="muted small" style="margin:.1rem 0 0">Matched by topic, language, district &amp; creator.</p></div></div>
+              <div class="lh-rel-grid">
+                ${relatedVideos.map((rv) => {
+                  const isShortRv = isShortVideo(rv);
+                  const rvThumb = rv.videoUrl
+                    ? `<video src="${esc(rv.videoUrl)}" muted playsinline preload="metadata"></video>`
+                    : `<img src="${esc(rv.thumbnail || `https://img.youtube.com/vi/${rv.videoId}/hqdefault.jpg`)}" alt="${esc(rv.title)}" loading="lazy">`;
+                  return `<a class="card lh-rel-card" href="#learn?video=${encodeURIComponent(rv.videoId)}&t=0">
+                    <div class="lh-rel-thumb">
+                      ${rvThumb}
+                      <span class="lh-rel-badge">${isShortRv ? 'Short' : 'Guide'}</span>
+                    </div>
+                    <div class="lh-rel-body">
+                      <h3${ml(rv.title)}>${esc(rv.title)}</h3>
+                      <div class="muted small lh-rel-chan">${esc(rv.author?.name || rv.channelTitle || 'root Creator')}</div>
+                      <div class="row" style="gap:.3rem;margin-top:.15rem">
+                        <span class="tag grey">${esc(rv.category || 'Agriculture')}</span>
+                        ${rv.language === 'ml' ? '<span class="tag blue">ML</span>' : ''}
+                      </div>
+                    </div>
+                  </a>`;
+                }).join('')}
+              </div>
+            </section>` : '';
+
+          focusVideoHtml = `<section class="card lh-featured-player" id="lh-player-card" aria-label="Full video player">
+            <div class="row spread" style="margin-bottom:.65rem;gap:.5rem;flex-wrap:wrap">
+              <a href="#/feeds" class="btn secondary small">${icon('back')}Back to Home</a>
+              <div class="row" style="gap:.4rem">
+                ${resumeSec > 0 ? `<span class="tag lh-resumed-pill">${icon('clock')}Resumed from ${formatTimestamp(resumeSec)}</span>` : ''}
+                <span class="tag">${icon('video')}Full Video · Learn Hub</span>
+              </div>
+            </div>
+            ${player}
+            <div class="lh-fp-body">
+              <h2${ml(target.title)}>${esc(target.title)}</h2>
+              <div class="muted small">
+                <b>${esc(author)}</b>${target.district ? ` · ${esc([target.subDistrict, target.district].filter(Boolean).join(', '))}` : ''} · ${esc(formatViews(target.views))}
+              </div>
+              <p class="muted small" style="margin:.35rem 0 0">Full agriculture tutorial in Learn Hub. Use the player controls above to enable sound, pause, scrub, or switch to fullscreen.</p>
+              <div class="row tags" style="margin-top:.5rem">${tags.map((t) => `<span class="tag grey">#${esc(String(t).replace(/\s+/g, ''))}</span>`).join('')}</div>
+            </div>
+          </section>${relatedHtml}`;
+        }
+      } catch { /* fall through cleanly */ }
+    }
     let type = '';
     let vPage = 1, vCat = '', vLang = '', vQ = '', vHasMore = false;
-    view.innerHTML = `<div class="page-head"><div><h1>Learn Hub</h1>
-      <p class="muted small">Agriculture video library (500–1,000+ ready), high-yield &amp; native seed varieties, and offline-capable planting guides.</p></div>
+    view.innerHTML = `${focusVideoHtml}
+      <div class="page-head"><div><h1>Learn Hub</h1>
+      <p class="muted small">Full-length agriculture video tutorials, high-yield &amp; native seed varieties, and offline-capable planting guides.</p></div>
       <button type="button" class="btn small" id="lh-add-vid">${icon('plus')}Add YouTube Video</button></div>
       <section class="featured-videos section" aria-label="Agriculture Video Library">
         <div class="fv-head">
@@ -1165,6 +1468,51 @@ const views = {
       <div class="chips" id="ktabs"><button data-t="" class="active">All</button><button data-t="seed">${icon('seed')}Seed Varieties</button><button data-t="technique">${icon('sliders')}Planting Methods</button></div>
       <div id="klist" class="list two-col section"></div>`;
     const lvGrid = $('#lv-grid'), lvMore = $('#lv-more'), lvMeta = $('#lv-meta');
+    if (focusTarget) {
+      if (resumeSec > 0) toast(`Resumed from ${formatTimestamp(resumeSec)}`);
+      requestAnimationFrame(() => $('#lh-player-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+      const html5Vid = $('#lh-html5-vid');
+      if (html5Vid) {
+        if (resumeSec > 0) {
+          html5Vid.addEventListener('loadedmetadata', () => {
+            if (resumeSec < (html5Vid.duration || Infinity)) html5Vid.currentTime = resumeSec;
+          }, { once: true });
+        }
+        html5Vid.addEventListener('timeupdate', () => {
+          if (Number.isFinite(html5Vid.currentTime) && html5Vid.currentTime > 0) {
+            playbackTimestamps.set(focusTarget.videoId, html5Vid.currentTime);
+          }
+        });
+      } else if ($('#lh-yt-frame')) {
+        let lhPlayer = null;
+        let lhTick = null;
+        loadYouTubeAPI().then((YT) => {
+          if (!YT || !document.getElementById('lh-yt-frame')) return;
+          try {
+            lhPlayer = new YT.Player('lh-yt-frame', {
+              events: {
+                onReady: (ev) => {
+                  if (resumeSec > 0 && typeof ev.target.seekTo === 'function') {
+                    ev.target.seekTo(resumeSec, true);
+                  }
+                },
+              },
+            });
+            lhTick = setInterval(() => {
+              if (!document.getElementById('lh-yt-frame')) { clearInterval(lhTick); return; }
+              try {
+                const t = Number(lhPlayer?.getCurrentTime?.());
+                if (Number.isFinite(t) && t > 0) playbackTimestamps.set(focusTarget.videoId, t);
+              } catch { /* ignore */ }
+            }, 1000);
+          } catch { /* embed start= param still resumes cleanly */ }
+        });
+        state.cleanups.push(() => {
+          if (lhTick) clearInterval(lhTick);
+          if (lhPlayer) { try { lhPlayer.destroy(); } catch { /* ignore */ } }
+        });
+      }
+    }
     bindYouTubePlayers(view.querySelector('.featured-videos'));
     const loadVideos = async (reset = false) => {
       if (reset) { vPage = 1; lvGrid.innerHTML = ''; }
@@ -1234,86 +1582,528 @@ const views = {
         </div>`).join('')}</div>`;
   },
 
-  async developer() {
-    if (!state.user || state.user.role !== 'developer') {
+  async developer(tab = 'officers') {
+    return views.admin(tab);
+  },
+
+  async admin(tab = 'officers') {
+    if (!isAdminUser()) {
       view.innerHTML = `<div class="card empty section">
         <span class="big">${icon('code')}</span>
-        <h2>Developer Control Panel</h2>
-        <p class="muted small" style="max-width:380px">Sign in with a Developer / Admin account to inspect live system health, blockchain integrity, and edit UI settings.</p>
+        <h2>Admin Control Panel</h2>
+        <p class="muted small" style="max-width:400px">Sign in with an Administrator account (<code>role: admin</code>) to manage Krishi Bhavan Officers, Kerala Panchayaths, Users &amp; Mentors, Content Moderation, and Marketplace listings.</p>
         <div class="row section" style="gap:.5rem">
-          <button type="button" class="btn small" id="dev-switch">${icon('switch')}Switch to Developer Role</button>
-          <a class="btn secondary small" href="#/register">Register Developer</a>
+          <button type="button" class="btn small" id="dev-switch">${icon('lock')}Admin Sign In</button>
+          <a class="btn secondary small" href="#/feeds">Back to Home</a>
         </div>
       </div>`;
       $('#dev-switch')?.addEventListener('click', openSwitchRoleModal);
       return;
     }
-    const st = await api('/developer/status');
-    const learnMap = st.settings.learnVideos || {};
+
+    const validTabs = ['officers', 'locations', 'users', 'content', 'marketplace'];
+    const alias = { mentors: 'users', overview: 'marketplace', audit: 'marketplace' };
+    const curTab = validTabs.includes(alias[tab] || tab) ? (alias[tab] || tab) : 'officers';
+    const ov = await api('/admin/overview');
+    const s = ov.summary;
+    const distList = window.keralaDistrictNames ? window.keralaDistrictNames() : [];
+
     view.innerHTML = `
-      <div class="page-head">
-        <div><h1>Developer Control Panel</h1><p class="muted small">Live app config, API health, blockchain verification, and featured UI settings.</p></div>
-        <div class="row" style="gap:.4rem">
-          <a class="btn secondary small" href="#/ledger">${icon('ledger')}Ledger Explorer</a>
-          <a class="btn secondary small" href="#/knowledge">${icon('knowledge')}Learn Hub</a>
-        </div>
-      </div>
-      <div class="stats">
-        <div class="card stat"><div class="k">Payment Mode</div><div class="v">${st.payments.mode === 'razorpay' ? (st.payments.testMode ? 'Razorpay Test' : 'Razorpay Live') : 'Demo Wallet'}</div></div>
-        <div class="card stat"><div class="k">API Health</div><div class="v ok">${icon('check')}Healthy</div></div>
-        <div class="card stat"><div class="k">Chain Integrity</div><div class="v ${st.chain.valid ? 'ok' : 'bad'}">${st.chain.valid ? icon('check') + 'Valid' : icon('x') + 'Broken'}</div></div>
-        <div class="card stat"><div class="k">Block Height</div><div class="v">#${st.chain.height}</div></div>
-      </div>
-      <div class="dev-grid section">
-        <div class="card">
-          <h2>System &amp; Seed Stats</h2>
-          <p class="muted small">Node ${esc(st.nodeVersion)} · Uptime ${st.uptimeSec}s · Difficulty ${st.chain.difficulty}</p>
-          <div class="stats" style="grid-template-columns:repeat(3,1fr);margin-top:.7rem">
-            <div class="card stat" style="padding:.65rem"><div class="k">Users</div><div class="v">${st.counts.users}</div></div>
-            <div class="card stat" style="padding:.65rem"><div class="k">Farmers</div><div class="v">${st.counts.farmers}</div></div>
-            <div class="card stat" style="padding:.65rem"><div class="k">Officers</div><div class="v">${st.counts.officers}</div></div>
-            <div class="card stat" style="padding:.65rem"><div class="k">Listings</div><div class="v">${st.counts.activeListings}/${st.counts.products}</div></div>
-            <div class="card stat" style="padding:.65rem"><div class="k">Orders</div><div class="v">${st.counts.orders}</div></div>
-            <div class="card stat" style="padding:.65rem"><div class="k">Posts</div><div class="v">${st.counts.posts}</div></div>
-            <div class="card stat" style="padding:.65rem"><div class="k">Stories</div><div class="v">${st.counts.notices}</div></div>
-            <div class="card stat" style="padding:.65rem"><div class="k">Forum</div><div class="v">${st.counts.topics}</div></div>
-            <div class="card stat" style="padding:.65rem"><div class="k">Seeds/Work</div><div class="v">${st.counts.seeds + st.counts.workers}</div></div>
-            <div class="card stat" style="padding:.65rem;grid-column:1/-1"><div class="k">YouTube Video Library</div><div class="v">${st.counts.videos ?? 0} videos</div></div>
+      <div class="adm-header">
+        <div>
+          <div class="row" style="gap:.5rem;align-items:center">
+            <h1 style="margin:0">Admin Control Panel</h1>
+            <span class="tag badge-official">Super Admin</span>
           </div>
-          ${st.chain.reason ? `<p class="bad small section">${esc(st.chain.reason)}</p>` : ''}
+          <p class="muted small" style="margin:.2rem 0 0">Signed in as <b>${esc(state.user.email)}</b> · Chain: <b class="${ov.chain.valid ? 'ok' : 'bad'}">${ov.chain.valid ? 'Valid' : 'Broken'} (#${ov.chain.height})</b> · Payments: <b>${esc(ov.payments.mode)}</b></p>
         </div>
-        <div class="card">
-          <h2>Featured UI Settings</h2>
-          <form class="form" id="dev-settings-form">
-            <div><label for="ds-tag">App tagline</label><input id="ds-tag" name="tagline" required maxlength="120" value="${esc(st.settings.tagline)}"></div>
-            <div><label for="ds-ban">Featured announcement banner</label><input id="ds-ban" name="bannerText" maxlength="240" value="${esc(st.settings.bannerText)}" placeholder="e.g. Kharif paddy seed subsidy open until Dec 31"></div>
-            <label class="check"><input type="checkbox" name="bannerActive" ${st.settings.bannerActive ? 'checked' : ''}> Show announcement banner at top of app</label>
-            <h3 style="margin:.4rem 0 0">Learn Hub YouTube Links</h3>
-            <p class="muted small" style="margin:-.4rem 0 0">Override or add YouTube tutorial URLs (watch, youtu.be, or shorts).</p>
-            ${st.articles.map((a) => `
-              <div>
-                <label for="lv-${esc(a.id)}">${esc(a.title)} <span class="muted">(${esc(a.crop)})</span></label>
-                <input id="lv-${esc(a.id)}" name="lv_${esc(a.id)}" type="url" value="${esc(learnMap[a.id] || '')}" placeholder="${esc(a.defaultVideoUrl || 'https://www.youtube.com/watch?v=...')}">
-              </div>`).join('')}
-            <button class="btn block" type="submit">${icon('check')}Save UI Settings</button>
+        <div class="row" style="gap:.4rem;flex-wrap:wrap">
+          <button type="button" class="btn secondary small" id="adm-refresh">${icon('clock')}Refresh</button>
+          <a class="btn secondary small" href="#/ledger">${icon('ledger')}Ledger</a>
+          <a class="btn secondary small" href="#/feeds">${icon('feed')}Home</a>
+        </div>
+      </div>
+
+      <div class="adm-stats">
+        <div class="card adm-stat"><div class="k">Total Users</div><div class="v">${s.totalUsers}</div><div class="sub">${s.mentors} mentor${s.mentors === 1 ? '' : 's'}</div></div>
+        <div class="card adm-stat"><div class="k">Krishi Bhavan Officers</div><div class="v">${s.officers}</div><div class="sub">Panchayath-scoped</div></div>
+        <div class="card adm-stat"><div class="k">Panchayaths</div><div class="v">${s.panchayaths}</div><div class="sub">14 Kerala districts</div></div>
+        <div class="card adm-stat"><div class="k">Posts &amp; Videos</div><div class="v">${s.postsAndVideos}</div><div class="sub">${s.posts} posts · ${s.videos} videos · ${s.stories} stories</div></div>
+        <div class="card adm-stat"><div class="k">Marketplace Listings</div><div class="v">${s.listings}</div><div class="sub">${s.activeListings} active${s.flaggedListings ? ` · ${s.flaggedListings} flagged` : ''}</div></div>
+        <div class="card adm-stat"><div class="k">Pending Orders</div><div class="v">${s.pendingOrders}</div><div class="sub">${s.orders} total orders</div></div>
+      </div>
+
+      <div class="adm-shell">
+        <nav class="adm-tabs card" aria-label="Admin sections">
+          <a href="#/admin/officers" class="${curTab === 'officers' ? 'active' : ''}">${icon('office')}<span>Krishi Bhavan Officers</span></a>
+          <a href="#/admin/locations" class="${curTab === 'locations' ? 'active' : ''}">${icon('pin')}<span>Panchayaths &amp; Locations</span></a>
+          <a href="#/admin/users" class="${curTab === 'users' ? 'active' : ''}">${icon('users')}<span>Users &amp; Mentors</span></a>
+          <a href="#/admin/content" class="${curTab === 'content' ? 'active' : ''}">${icon('video')}<span>Content Moderation</span></a>
+          <a href="#/admin/marketplace" class="${curTab === 'marketplace' ? 'active' : ''}">${icon('market')}<span>Marketplace &amp; Overview</span></a>
+        </nav>
+        <div id="adm-body" class="adm-body"></div>
+      </div>`;
+
+    $('#adm-refresh')?.addEventListener('click', () => views.admin(curTab));
+    const body = $('#adm-body');
+
+    const fmtTime = (ts) => (ts ? new Date(ts).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '—');
+
+    // ---------------- TAB 1: Krishi Bhavan Officers ----------------
+    if (curTab === 'officers') {
+      const renderOfficers = async () => {
+        const list = await api('/admin/officers');
+        body.innerHTML = `<div class="card">
+          <h2 style="margin-top:0">+ Add Krishi Bhavan Officer</h2>
+          <p class="muted small" style="margin:-.35rem 0 .85rem">Creates/binds the officer in Supabase Auth (when configured) and the local database, scoped strictly to their assigned Panchayath.</p>
+          <form class="form" id="add-off-f">
+            <div class="two">
+              <div><label>Full Name</label><input name="name" required maxlength="80" placeholder="e.g. Meera Krishnan"></div>
+              <div><label>Email</label><input name="email" type="email" required placeholder="officer.new@root.in"></div>
+            </div>
+            <div class="two">
+              <div><label>Password <span class="muted">(min. 6 chars for new)</span></label><input name="password" type="password" minlength="6" placeholder="Temporary password"></div>
+              <div><label>District</label><select id="adm-od" name="district" required></select></div>
+            </div>
+            <div class="two">
+              <div><label>Assigned Panchayath / Sub-District</label><select id="adm-op" name="panchayath" required></select></div>
+              <div style="display:flex;align-items:flex-end"><button class="btn block" type="submit">${icon('office')}Add Krishi Bhavan Officer</button></div>
+            </div>
           </form>
         </div>
+
+        <div class="card adm-table-card">
+          <div class="row spread" style="margin-bottom:.6rem">
+            <h3 style="margin:0">Active &amp; Suspended Officers (${list.length})</h3>
+          </div>
+          ${list.length ? `<div class="adm-table-wrap"><table class="adm-table">
+            <thead><tr><th>Officer</th><th>Assigned Area</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead>
+            <tbody>
+              ${list.map((o) => `<tr>
+                <td><b>${esc(o.name)}</b><div class="muted small">${esc(o.email)}</div></td>
+                <td>${icon('pin')} ${esc([o.panchayath || o.subDistrict, o.district].filter(Boolean).join(', ') || 'Unassigned')}</td>
+                <td>${o.suspended ? '<span class="tag red">Suspended</span>' : '<span class="tag">Active</span>'}</td>
+                <td><div class="adm-row-actions">
+                  <button type="button" class="btn secondary small" data-edit-off="${esc(o.id)}" data-off-name="${esc(o.name)}" data-off-dist="${esc(o.district || '')}" data-off-pan="${esc(o.panchayath || o.subDistrict || '')}">Reassign</button>
+                  <button type="button" class="btn secondary small" data-reset-off="${esc(o.id)}" data-off-name="${esc(o.name)}">Reset Access</button>
+                  <button type="button" class="btn secondary small" data-susp-off="${esc(o.id)}" data-susp="${o.suspended ? '1' : '0'}">${o.suspended ? 'Reactivate' : 'Suspend'}</button>
+                  <button type="button" class="btn danger small" data-revoke-off="${esc(o.id)}">Remove</button>
+                </div></td>
+              </tr>`).join('')}
+            </tbody>
+          </table></div>` : '<div class="empty">No Krishi Bhavan officers assigned yet.</div>'}
+        </div>`;
+
+        window.bindDistrictPair?.($('#adm-od'), $('#adm-op'), { extraDistricts: state.meta.districts || [] });
+        onSubmit($('#add-off-f'), async (d) => {
+          const created = await api('/admin/officers', { method: 'POST', body: d });
+          toast(`Officer assigned${created.supabaseSynced ? ' & synced to Supabase' : ''}!`);
+          renderOfficers();
+        });
+        body.querySelectorAll('[data-edit-off]').forEach((b) => b.addEventListener('click', () => {
+          openModal(`<h2>Reassign Officer Panchayath</h2>
+            <form class="form" id="edit-off-f">
+              <div><label>Name</label><input name="name" required maxlength="80" value="${esc(b.dataset.offName)}"></div>
+              <div><label>District</label><select id="eo-d" name="district" required></select></div>
+              <div><label>Assigned Panchayath / Sub-District</label><select id="eo-p" name="panchayath" required></select></div>
+              <button class="btn block" type="submit">Save Assignment</button>
+            </form>`);
+          window.bindDistrictPair?.($('#eo-d'), $('#eo-p'), {
+            initialDistrict: b.dataset.offDist,
+            initialSubDistrict: b.dataset.offPan,
+            extraDistricts: state.meta.districts || [],
+          });
+          onSubmit($('#edit-off-f'), async (fd) => {
+            await api(`/admin/officers/${encodeURIComponent(b.dataset.editOff)}`, { method: 'PATCH', body: fd });
+            closeModal();
+            toast('Officer reassigned');
+            renderOfficers();
+          });
+        }));
+        body.querySelectorAll('[data-reset-off]').forEach((b) => b.addEventListener('click', () => {
+          openModal(`<h2>Reset Access · ${esc(b.dataset.offName)}</h2>
+            <form class="form" id="rst-off-f">
+              <div><label>New Password (min. 6 characters)</label><input name="password" type="password" required minlength="6" placeholder="Enter new password"></div>
+              <button class="btn block" type="submit">Reset Password</button>
+            </form>`);
+          onSubmit($('#rst-off-f'), async (fd) => {
+            await api(`/admin/officers/${encodeURIComponent(b.dataset.resetOff)}`, { method: 'PATCH', body: { password: fd.password, suspended: false } });
+            closeModal();
+            toast('Officer password reset & access restored');
+            renderOfficers();
+          });
+        }));
+        body.querySelectorAll('[data-susp-off]').forEach((b) => b.addEventListener('click', async () => {
+          const next = b.dataset.susp !== '1';
+          try {
+            await api(`/admin/officers/${encodeURIComponent(b.dataset.suspOff)}`, { method: 'PATCH', body: { suspended: next } });
+            toast(next ? 'Officer suspended' : 'Officer reactivated');
+            renderOfficers();
+          } catch (err) { toast(err.message, true); }
+        }));
+        body.querySelectorAll('[data-revoke-off]').forEach((b) => b.addEventListener('click', async () => {
+          if (!confirm('Remove officer role (demotes to public user)?')) return;
+          try { await api(`/admin/officers/${encodeURIComponent(b.dataset.revokeOff)}`, { method: 'DELETE' }); toast('Officer removed'); renderOfficers(); }
+          catch (err) { toast(err.message, true); }
+        }));
+      };
+      await renderOfficers();
+      return;
+    }
+
+    // ---------------- TAB 2: Panchayaths & Locations ----------------
+    if (curTab === 'locations') {
+      const renderLocs = async () => {
+        const res = await api('/admin/locations');
+        window.setDynamicLocations?.(res.map);
+        body.innerHTML = `<div class="card">
+          <h2 style="margin-top:0">Add Panchayath / Sub-District</h2>
+          <p class="muted small" style="margin:-.35rem 0 .85rem">Changes immediately sync to Sign-Up, Home, Marketplace, and Officer dropdowns.</p>
+          <form class="form" id="add-lb-f">
+            <div class="two">
+              <div><label>District</label><select name="district" required>${distList.map((d) => `<option>${esc(d)}</option>`).join('')}</select></div>
+              <div><label>Panchayath / Sub-District Name</label><input name="name" required maxlength="80" placeholder="e.g. Vazhakkad Grama Panchayath"></div>
+            </div>
+            <div class="two">
+              <div><label>Local Body Type</label><select name="type"><option>Panchayath</option><option>Municipality</option><option>Taluk / Block</option><option>Corporation</option></select></div>
+              <div style="display:flex;align-items:flex-end"><button class="btn block" type="submit">${icon('plus')}Add Location</button></div>
+            </div>
+          </form>
+        </div>
+        <div class="list" style="margin-top:.85rem">
+          ${res.districts.map((d) => `
+            <div class="card">
+              <div class="row spread" style="margin-bottom:.45rem"><b>${esc(d.name)}</b><span class="tag grey">${d.localBodies.length}</span></div>
+              <div class="row" style="gap:.4rem;flex-wrap:wrap">
+                ${d.localBodies.map((lb) => `<span class="tag">${esc(lb.name)} <button type="button" class="link small" data-edit-lb="${esc(lb.id)}" data-edit-lb-name="${esc(lb.name)}" data-edit-lb-type="${esc(lb.type || 'Panchayath')}" data-edit-lb-dist="${esc(d.name)}" aria-label="Edit ${esc(lb.name)}" style="margin-left:.25rem">✎</button><button type="button" class="link small danger" data-del-lb="${esc(lb.id)}" aria-label="Remove ${esc(lb.name)}" style="margin-left:.2rem">×</button></span>`).join('')}
+              </div>
+            </div>`).join('')}
+        </div>`;
+        onSubmit($('#add-lb-f'), async (d) => {
+          await api('/admin/locations', { method: 'POST', body: d });
+          toast('Location added — dropdowns updated');
+          renderLocs();
+        });
+        body.querySelectorAll('[data-edit-lb]').forEach((b) => b.addEventListener('click', () => {
+          openModal(`<h2>Edit Location</h2>
+            <form class="form" id="edit-lb-f">
+              <div><label>District</label><select name="district" required>${distList.map((dn) => `<option ${dn === b.dataset.editLbDist ? 'selected' : ''}>${esc(dn)}</option>`).join('')}</select></div>
+              <div><label>Panchayath / Sub-District Name</label><input name="name" required maxlength="80" value="${esc(b.dataset.editLbName)}"></div>
+              <div><label>Local Body Type</label><select name="type">${['Panchayath', 'Municipality', 'Taluk / Block', 'Corporation'].map((t) => `<option ${t === b.dataset.editLbType ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+              <button class="btn block" type="submit">Save Changes</button>
+            </form>`);
+          onSubmit($('#edit-lb-f'), async (fd) => {
+            await api(`/admin/locations/${encodeURIComponent(b.dataset.editLb)}`, { method: 'PATCH', body: fd });
+            closeModal();
+            toast('Location updated');
+            renderLocs();
+          });
+        }));
+        body.querySelectorAll('[data-del-lb]').forEach((b) => b.addEventListener('click', async () => {
+          if (!confirm('Remove this Panchayath / Sub-District?')) return;
+          try { await api(`/admin/locations/${encodeURIComponent(b.dataset.delLb)}`, { method: 'DELETE' }); toast('Removed'); renderLocs(); }
+          catch (err) { toast(err.message, true); }
+        }));
+      };
+      await renderLocs();
+      return;
+    }
+
+    // ---------------- TAB 3: Users & District Mentors ----------------
+    if (curTab === 'users') {
+      body.innerHTML = `<div class="card">
+        <h2 style="margin-top:0">Users &amp; Mentors</h2>
+        <div class="filter-bar">
+          <input id="adm-uq" type="search" placeholder="Search name, email, or crop…">
+          <select id="adm-udist"><option value="">All districts</option>${distList.map((d) => `<option>${esc(d)}</option>`).join('')}</select>
+          <select id="adm-upanch" disabled><option value="">All panchayaths</option></select>
+          <select id="adm-urole">
+            <option value="">All roles</option>
+            <option value="user">Public User</option>
+            <option value="farmer">Farmer (legacy)</option>
+            <option value="officer">Krishi Bhavan Officer</option>
+            <option value="admin">Admin</option>
+          </select>
+        </div>
       </div>
-      <div id="dev-fvid-host" class="section"></div>`;
-    renderFeaturedVideosManager($('#dev-fvid-host'));
-    onSubmit($('#dev-settings-form'), async (d) => {
-      const learnVideos = {};
-      for (const a of st.articles) {
-        const val = (d[`lv_${a.id}`] || '').trim();
-        if (val) learnVideos[a.id] = val;
-      }
-      const saved = await api('/developer/settings', {
-        method: 'PUT',
-        body: { tagline: d.tagline, bannerText: d.bannerText, bannerActive: Boolean(d.bannerActive), learnVideos },
+      <div class="card adm-table-card">
+        <div id="adm-ulist"></div>
+      </div>`;
+
+      const dSel = $('#adm-udist'), pSel = $('#adm-upanch');
+      dSel.addEventListener('change', () => {
+        const list = window.keralaSubDistricts ? window.keralaSubDistricts(dSel.value) : [];
+        pSel.innerHTML = `<option value="">All panchayaths</option>${list.map((p) => `<option>${esc(p)}</option>`).join('')}`;
+        pSel.disabled = !dSel.value;
+        loadUsers();
       });
-      state.settings = saved;
-      applySettings();
-      toast('Settings saved & applied');
+
+      const loadUsers = async () => {
+        const params = new URLSearchParams();
+        if ($('#adm-uq').value.trim()) params.set('q', $('#adm-uq').value.trim());
+        if (dSel.value) params.set('district', dSel.value);
+        if (pSel.value) params.set('panchayath', pSel.value);
+        if ($('#adm-urole').value) params.set('role', $('#adm-urole').value);
+        const users = await api('/admin/users?' + params.toString());
+        $('#adm-ulist').innerHTML = users.length ? `<div class="adm-table-wrap"><table class="adm-table">
+          <thead><tr><th>User</th><th>Location</th><th>Role / Mentor</th><th style="text-align:right">Actions</th></tr></thead>
+          <tbody>
+            ${users.map((u) => {
+              const isSelf = u.id === state.user.id;
+              return `<tr>
+                <td><b>${esc(u.name)}</b>${u.suspended ? ' <span class="tag red">Suspended</span>' : ''}<div class="muted small">${esc(u.email)}</div></td>
+                <td class="small">${esc([u.panchayath || u.subDistrict, u.district].filter(Boolean).join(', ') || '—')}</td>
+                <td>
+                  <div class="row" style="gap:.25rem;flex-wrap:wrap">
+                    <span class="tag grey">${esc(ROLE_LABEL[u.role] || u.role)}</span>
+                    ${u.is_mentor ? `<span class="tag badge-expert">${icon('award')}${esc(u.mentor_scope || 'district')}</span>` : ''}
+                  </div>
+                  ${u.mentor_specialty ? `<div class="muted small">${esc(u.mentor_specialty)}</div>` : ''}
+                </td>
+                <td><div class="adm-row-actions">
+                  <button type="button" class="btn secondary small" data-m-scope="district" data-u-id="${esc(u.id)}" data-u-name="${esc(u.name)}" title="Make District Mentor">Dist. Mentor</button>
+                  <button type="button" class="btn secondary small" data-m-scope="panchayath" data-u-id="${esc(u.id)}" data-u-name="${esc(u.name)}" title="Make Panchayath Mentor">Panch. Mentor</button>
+                  ${u.is_mentor ? `<button type="button" class="btn secondary small" data-m-off="${esc(u.id)}">Remove Mentor</button>` : ''}
+                  ${!isSelf ? `<select class="adm-role-sel" data-u-role="${esc(u.id)}" aria-label="Role for ${esc(u.name)}">
+                    ${[['user', 'User'], ['officer', 'Officer'], ['admin', 'Admin']].map(([rv, rl]) => `<option value="${rv}" ${u.role === rv || (rv === 'user' && ['farmer', 'consumer', 'vendor', 'mentor'].includes(u.role)) ? 'selected' : ''}>${rl}</option>`).join('')}
+                  </select>
+                  <button type="button" class="btn secondary small" data-u-susp="${esc(u.id)}" data-susp="${u.suspended ? '1' : '0'}">${u.suspended ? 'Unban' : 'Suspend'}</button>
+                  <button type="button" class="btn danger small" data-u-del="${esc(u.id)}">Delete</button>` : '<span class="muted small">You</span>'}
+                </div></td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table></div>` : '<div class="empty">No users match your filter.</div>';
+      };
+
+      pSel.addEventListener('change', loadUsers);
+      $('#adm-urole').addEventListener('change', loadUsers);
+      let uqt; $('#adm-uq').addEventListener('input', () => { clearTimeout(uqt); uqt = setTimeout(loadUsers, 220); });
+
+      body.addEventListener('change', async (e) => {
+        const sel = e.target.closest('[data-u-role]'); if (!sel) return;
+        try {
+          await api(`/admin/users/${encodeURIComponent(sel.dataset.uRole)}`, { method: 'PATCH', body: { role: sel.value } });
+          toast(`Role updated to ${sel.value}`);
+          loadUsers();
+        } catch (err) { toast(err.message, true); loadUsers(); }
+      });
+
+      body.addEventListener('click', async (e) => {
+        const mb = e.target.closest('[data-m-scope]');
+        if (mb) {
+          const scope = mb.dataset.mScope;
+          openModal(`<h2>Assign ${scope === 'district' ? 'District' : 'Panchayath'} Mentor</h2>
+            <p class="muted small">Promoting <b>${esc(mb.dataset.uName)}</b> to ${scope}-level Mentor.</p>
+            <form class="form" id="mp-f">
+              <div><label>Crop / Topic Specialty</label><input name="specialty" list="sp-list" placeholder="e.g. Paddy, Organic, Spices, Irrigation">
+                <datalist id="sp-list"><option value="Paddy"><option value="Organic"><option value="Spices"><option value="Irrigation"><option value="Vegetables"><option value="Coconut"></datalist>
+              </div>
+              <button class="btn block" type="submit">Confirm Mentor</button>
+            </form>`);
+          onSubmit($('#mp-f'), async (fd) => {
+            await api(`/admin/users/${encodeURIComponent(mb.dataset.uId)}`, { method: 'PATCH', body: { is_mentor: true, mentor_scope: scope, mentor_specialty: fd.specialty || '' } });
+            closeModal();
+            toast('Mentor assigned!');
+            loadUsers();
+          });
+          return;
+        }
+        const mOff = e.target.closest('[data-m-off]');
+        if (mOff) {
+          try { await api(`/admin/users/${encodeURIComponent(mOff.dataset.mOff)}`, { method: 'PATCH', body: { is_mentor: false } }); toast('Mentor removed'); loadUsers(); }
+          catch (err) { toast(err.message, true); }
+          return;
+        }
+        const su = e.target.closest('[data-u-susp]');
+        if (su) {
+          const next = su.dataset.susp !== '1';
+          try { await api(`/admin/users/${encodeURIComponent(su.dataset.uSusp)}`, { method: 'PATCH', body: { suspended: next } }); toast(next ? 'Account suspended' : 'Account reactivated'); loadUsers(); }
+          catch (err) { toast(err.message, true); }
+          return;
+        }
+        const dl = e.target.closest('[data-u-del]');
+        if (dl && confirm('Permanently delete this user account?')) {
+          try { await api(`/admin/users/${encodeURIComponent(dl.dataset.uDel)}`, { method: 'DELETE' }); toast('User deleted'); loadUsers(); }
+          catch (err) { toast(err.message, true); }
+        }
+      });
+
+      await loadUsers();
+      return;
+    }
+
+    // ---------------- TAB 4: Content Moderation ----------------
+    if (curTab === 'content') {
+      let sub = 'stories';
+      body.innerHTML = `<div class="card">
+        <div class="row spread" style="gap:.6rem;flex-wrap:wrap;margin-bottom:.6rem">
+          <h2 style="margin:0">Content Moderation</h2>
+          <input id="adm-cq" type="search" placeholder="Search posts, videos, stories, comments…" style="max-width:300px">
+        </div>
+        <div class="seg" id="adm-csub">
+          <button type="button" data-cs="stories" class="active">Stories &amp; Notices</button>
+          <button type="button" data-cs="posts">Posts</button>
+          <button type="button" data-cs="videos">Videos</button>
+          <button type="button" data-cs="comments">Comments</button>
+        </div>
+      </div>
+      <div class="card adm-table-card" id="adm-cbody"></div>`;
+
+      const loadContent = async () => {
+        const q = $('#adm-cq').value.trim();
+        const data = await api('/admin/content' + (q ? `?q=${encodeURIComponent(q)}` : ''));
+        const cb = $('#adm-cbody');
+        if (sub === 'stories') {
+          cb.innerHTML = data.stories.length ? `<div class="adm-table-wrap"><table class="adm-table">
+            <thead><tr><th>Story / Notice</th><th>Scope &amp; Type</th><th>Pinned</th><th style="text-align:right">Actions</th></tr></thead>
+            <tbody>${data.stories.map((n) => `<tr>
+              <td><b>${esc(n.title)}</b><div class="muted small">${esc(String(n.body || '').slice(0, 110))}</div></td>
+              <td class="small"><span class="tag grey">${esc(n.type)}</span> · ${esc(n.district)}</td>
+              <td>${n.pinned ? '<span class="tag badge-official">Pinned</span>' : '<span class="muted small">No</span>'}</td>
+              <td><div class="adm-row-actions">
+                <button type="button" class="btn secondary small" data-pin-kind="story" data-pin-id="${esc(n.id)}" data-pin-next="${n.pinned ? '0' : '1'}">${n.pinned ? 'Unpin' : 'Pin to Top'}</button>
+                <button type="button" class="btn danger small" data-del-kind="story" data-del-id="${esc(n.id)}">Remove</button>
+              </div></td>
+            </tr>`).join('')}</tbody>
+          </table></div>` : '<div class="empty">No stories or notices found.</div>';
+        } else if (sub === 'posts') {
+          cb.innerHTML = data.posts.length ? `<div class="adm-table-wrap"><table class="adm-table">
+            <thead><tr><th>Post</th><th>Author</th><th>Stats</th><th style="text-align:right">Actions</th></tr></thead>
+            <tbody>${data.posts.map((p) => `<tr>
+              <td>${p.pinned ? '<span class="tag badge-official">Pinned</span> ' : ''}<span class="tag grey">${esc(p.type)}</span><div class="small" style="margin-top:.2rem">${esc(String(p.text || '').slice(0, 120) || '(Media post)')}</div></td>
+              <td class="small"><b>${esc(p.authorName)}</b><div class="muted">${esc(p.district || 'All')}</div></td>
+              <td class="small">${p.likesCount} likes · ${p.commentsCount} cmts</td>
+              <td><div class="adm-row-actions">
+                <button type="button" class="btn secondary small" data-pin-kind="post" data-pin-id="${esc(p.id)}" data-pin-next="${p.pinned ? '0' : '1'}">${p.pinned ? 'Unpin' : 'Pin'}</button>
+                <button type="button" class="btn danger small" data-del-kind="post" data-del-id="${esc(p.id)}">Delete</button>
+              </div></td>
+            </tr>`).join('')}</tbody>
+          </table></div>` : '<div class="empty">No posts found.</div>';
+        } else if (sub === 'videos') {
+          cb.innerHTML = data.videos.length ? `<div class="adm-table-wrap"><table class="adm-table">
+            <thead><tr><th>Video</th><th>Type / Category</th><th>Source</th><th style="text-align:right">Actions</th></tr></thead>
+            <tbody>${data.videos.map((v) => `<tr>
+              <td><b>${esc(v.title || v.videoId)}</b><div class="muted small">${esc(v.channelTitle || '')} · ${esc(v.videoId || v.id)}</div></td>
+              <td class="small"><span class="tag grey">${esc(v.type || 'video')}</span> ${esc(v.category || '')}</td>
+              <td class="small">${esc(v.source || 'user')}</td>
+              <td><div class="adm-row-actions">
+                <button type="button" class="btn danger small" data-del-kind="video" data-del-id="${esc(v.videoId || v.id)}">Remove</button>
+              </div></td>
+            </tr>`).join('')}</tbody>
+          </table></div>` : '<div class="empty">No videos found.</div>';
+        } else {
+          cb.innerHTML = data.comments.length ? `<div class="adm-table-wrap"><table class="adm-table">
+            <thead><tr><th>Comment</th><th>On Post</th><th>Date</th><th style="text-align:right">Actions</th></tr></thead>
+            <tbody>${data.comments.map((c) => `<tr>
+              <td><b>${esc(c.authorName)}</b><div class="small">${esc(c.text)}</div></td>
+              <td class="muted small">${esc(c.postExcerpt)}…</td>
+              <td class="muted small">${fmtTime(c.createdAt)}</td>
+              <td><div class="adm-row-actions">
+                <button type="button" class="btn danger small" data-del-kind="comment" data-del-id="${esc(c.id)}" data-del-post="${esc(c.postId)}">Delete</button>
+              </div></td>
+            </tr>`).join('')}</tbody>
+          </table></div>` : '<div class="empty">No comments found.</div>';
+        }
+      };
+
+      $('#adm-csub').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-cs]'); if (!b) return;
+        sub = b.dataset.cs;
+        [...$('#adm-csub').children].forEach((x) => x.classList.toggle('active', x === b));
+        loadContent();
+      });
+      let cqt; $('#adm-cq').addEventListener('input', () => { clearTimeout(cqt); cqt = setTimeout(loadContent, 220); });
+      body.addEventListener('click', async (e) => {
+        const pb = e.target.closest('[data-pin-kind]');
+        if (pb) {
+          try {
+            await api(`/admin/content/${pb.dataset.pinKind}/${encodeURIComponent(pb.dataset.pinId)}`, { method: 'PATCH', body: { pinned: pb.dataset.pinNext === '1' } });
+            toast(pb.dataset.pinNext === '1' ? 'Pinned to top' : 'Unpinned');
+            loadContent();
+          } catch (err) { toast(err.message, true); }
+          return;
+        }
+        const dbBtn = e.target.closest('[data-del-kind]');
+        if (dbBtn && confirm(`Remove this ${dbBtn.dataset.delKind}?`)) {
+          try {
+            const qs = dbBtn.dataset.delPost ? `?postId=${encodeURIComponent(dbBtn.dataset.delPost)}` : '';
+            await api(`/admin/content/${dbBtn.dataset.delKind}/${encodeURIComponent(dbBtn.dataset.delId)}${qs}`, { method: 'DELETE' });
+            toast('Removed');
+            loadContent();
+          } catch (err) { toast(err.message, true); }
+        }
+      });
+      await loadContent();
+      return;
+    }
+
+    // ---------------- TAB 5: Marketplace & System Overview ----------------
+    const [listings, orders, logs] = await Promise.all([
+      api('/admin/listings'),
+      api('/admin/orders'),
+      api('/admin/audit-logs'),
+    ]);
+    body.innerHTML = `
+      <div class="card adm-table-card">
+        <div class="row spread" style="margin-bottom:.6rem"><h2 style="margin:0">Marketplace Listings (${listings.length})</h2></div>
+        ${listings.length ? `<div class="adm-table-wrap"><table class="adm-table">
+          <thead><tr><th>Listing</th><th>Seller</th><th>Price / Stock</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead>
+          <tbody>${listings.slice(0, 80).map((p) => `<tr>
+            <td><b>${esc(p.name)}</b><div class="muted small">${esc(p.category)} · ${esc(p.district || '')}</div></td>
+            <td class="small">${esc(p.farmerName || '—')}</td>
+            <td class="small"><b>${money(p.price)}</b> / ${esc(p.unit)}<div class="muted">Stock: ${p.stock}</div></td>
+            <td>${p.flagged ? '<span class="tag red">Flagged</span>' : p.active ? '<span class="tag">Active</span>' : '<span class="tag grey">Hidden</span>'}</td>
+            <td><div class="adm-row-actions">
+              <button type="button" class="btn secondary small" data-flag-l="${esc(p.id)}" data-flag-next="${p.flagged ? '0' : '1'}">${p.flagged ? 'Unflag' : 'Flag'}</button>
+              <button type="button" class="btn danger small" data-del-l="${esc(p.id)}">Remove</button>
+            </div></td>
+          </tr>`).join('')}</tbody>
+        </table></div>` : '<div class="empty">No listings yet.</div>'}
+      </div>
+
+      <div class="card adm-table-card">
+        <h2 style="margin:0 0 .6rem">Recent Orders &amp; Payments (${orders.length})</h2>
+        ${orders.length ? `<div class="adm-table-wrap"><table class="adm-table">
+          <thead><tr><th>Order</th><th>Buyer → Seller</th><th>Amount / Mode</th><th>Status</th></tr></thead>
+          <tbody>${orders.slice(0, 25).map((o) => `<tr>
+            <td class="mono small">#${esc(String(o.id).slice(0, 8).toUpperCase())}<div class="muted">${fmtTime(o.createdAt)}</div></td>
+            <td class="small">${esc(o.buyerName || 'Buyer')} → ${esc(o.farmerName || 'Seller')}</td>
+            <td class="small"><b>${money(o.total)}</b><div class="muted">${esc(o.paymentMethod || 'escrow')}</div></td>
+            <td><span class="tag grey">${esc(o.status)}</span></td>
+          </tr>`).join('')}</tbody>
+        </table></div>` : '<div class="empty">No orders placed yet.</div>'}
+      </div>
+
+      <div class="card adm-table-card">
+        <h2 style="margin:0 0 .6rem">Admin Audit Log (${logs.length})</h2>
+        ${logs.length ? `<div class="adm-table-wrap"><table class="adm-table">
+          <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th></tr></thead>
+          <tbody>${logs.slice(0, 40).map((a) => `<tr>
+            <td class="small muted">${fmtTime(a.createdAt)}</td>
+            <td class="small"><b>${esc(a.actorName)}</b><div class="muted">${esc(a.actorEmail)}</div></td>
+            <td><span class="tag">${esc(a.action)}</span></td>
+            <td class="small muted">${esc(a.targetTable)}${a.targetId ? ` · ${esc(a.targetId)}` : ''}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>` : '<div class="empty">No admin actions recorded yet.</div>'}
+      </div>`;
+
+    body.addEventListener('click', async (e) => {
+      const fb = e.target.closest('[data-flag-l]');
+      if (fb) {
+        const next = fb.dataset.flagNext === '1';
+        try {
+          await api(`/admin/listings/${encodeURIComponent(fb.dataset.flagL)}`, { method: 'PATCH', body: { flagged: next, flagReason: next ? 'Under review' : '' } });
+          toast(next ? 'Listing flagged' : 'Flag removed');
+          views.admin('marketplace');
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+      const dbL = e.target.closest('[data-del-l]');
+      if (dbL && confirm('Permanently remove this marketplace listing?')) {
+        try { await api(`/admin/listings/${encodeURIComponent(dbL.dataset.delL)}`, { method: 'DELETE' }); toast('Listing removed'); views.admin('marketplace'); }
+        catch (err) { toast(err.message, true); }
+      }
     });
   },
 };
@@ -1324,7 +2114,7 @@ function renderFeaturedVideosManager(container) {
   const list = state.settings.featuredVideos || [];
   container.innerHTML = `<div class="card">
     <div class="row spread" style="margin-bottom:.65rem">
-      <div><h2 style="margin:0">Featured Agriculture Videos</h2><p class="muted small" style="margin:.15rem 0 0">Stored in src/store.js and displayed on Home / Feed &amp; Learn Hub.</p></div>
+      <div><h2 style="margin:0">Featured Agriculture Videos</h2><p class="muted small" style="margin:.15rem 0 0">Stored in src/store.js and displayed on Home &amp; Learn Hub.</p></div>
       <button type="button" class="btn small" id="mgr-add-vid">${icon('plus')}Add YouTube Video</button>
     </div>
     <div class="list">${list.length ? list.map((v) => `
@@ -1452,43 +2242,282 @@ function productCard(p) {
       ${harvest(p.harvestDate) ? `<div class="harv ${harvest(p.harvestDate).due ? 'due' : ''}" title="${esc(harvest(p.harvestDate).text)}">${icon('calendar')}${harvest(p.harvestDate, { short: true }).text}</div>` : ''}</div></button>`;
 }
 
+const cartStore = (() => {
+  const KEY = 'root_cart_v1';
+  const load = () => {
+    try { const arr = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(arr) ? arr : []; }
+    catch { return []; }
+  };
+  const save = (arr) => {
+    try { localStorage.setItem(KEY, JSON.stringify(arr)); } catch { /* ignore */ }
+    syncCartBadge();
+  };
+  return {
+    get: load,
+    count: () => load().reduce((n, it) => n + (Number(it.quantity) || 0), 0),
+    subtotal: (arr = load()) => Math.round(arr.reduce((s, it) => s + (it.price * it.quantity), 0) * 100) / 100,
+    deliveryFee: (sub) => (sub <= 0 ? 0 : sub >= 500 ? 0 : 40),
+    add(p, qty = 1) {
+      const items = load();
+      const hit = items.find((x) => x.productId === p.id);
+      if (hit) hit.quantity = Math.min(p.stock, Math.round((hit.quantity + qty) * 100) / 100);
+      else items.push({
+        productId: p.id, name: p.name, unit: p.unit, price: p.price, stock: p.stock,
+        quantity: Math.min(p.stock, qty), photo: p.photos?.[0] || '',
+        farmerId: p.farmerId, farmerName: p.farmName || p.farmerName,
+      });
+      save(items);
+    },
+    setQty(productId, qty) {
+      const items = load();
+      const hit = items.find((x) => x.productId === productId);
+      if (!hit) return;
+      if (qty <= 0) save(items.filter((x) => x.productId !== productId));
+      else { hit.quantity = Math.min(hit.stock, qty); save(items); }
+    },
+    remove(productId) { save(load().filter((x) => x.productId !== productId)); },
+    clear() { save([]); },
+  };
+})();
+
+function syncCartBadge() {
+  const badge = $('#cart-badge');
+  if (!badge) return;
+  const n = cartStore.count();
+  badge.hidden = !n;
+  badge.textContent = n > 99 ? '99+' : String(Math.round(n));
+}
+
+function openCartDrawer() {
+  const render = () => {
+    const items = cartStore.get();
+    const sub = cartStore.subtotal(items);
+    const fee = cartStore.deliveryFee(sub);
+    const total = Math.round((sub + fee) * 100) / 100;
+    openModal(`<h2>Shopping Cart (${items.length})</h2>
+      ${items.length ? `
+        <div class="cart-list" id="cart-list">
+          ${items.map((it) => `
+            <div class="cart-row" data-cid="${esc(it.productId)}">
+              <div class="cart-thumb">${it.photo ? `<img src="${esc(it.photo)}" alt="">` : '🧺'}</div>
+              <div class="cart-main">
+                <b>${esc(it.name)}</b>
+                <span class="muted small">${money(it.price)} / ${esc(it.unit)} · ${esc(it.farmerName)}</span>
+                <div class="qty-stepper small">
+                  <button type="button" data-cdec="${esc(it.productId)}" aria-label="Decrease">−</button>
+                  <span>${it.quantity}</span>
+                  <button type="button" data-cinc="${esc(it.productId)}" aria-label="Increase">+</button>
+                </div>
+              </div>
+              <div class="cart-right">
+                <b>${money(it.price * it.quantity)}</b>
+                <button type="button" class="link small danger" data-crm="${esc(it.productId)}">Remove</button>
+              </div>
+            </div>`).join('')}
+        </div>
+        <div class="cart-totals">
+          <div><span>Subtotal</span><b>${money(sub)}</b></div>
+          <div><span>Delivery fee</span><b>${fee === 0 ? '<span class="ok">Free</span>' : money(fee)}</b></div>
+          ${sub < 500 ? `<div class="muted small">Add ${money(500 - sub)} more for free delivery</div>` : ''}
+          <div class="grand"><span>Total</span><b>${money(total)}</b></div>
+        </div>
+        <button type="button" class="btn block" id="cart-checkout-btn">Proceed to Checkout →</button>`
+      : `<div class="empty"><span class="big">${icon('cart')}</span>Your cart is empty.<br><button type="button" class="btn secondary small section" data-close>Continue shopping</button></div>`}`);
+    $('#cart-list')?.addEventListener('click', (e) => {
+      const dec = e.target.closest('[data-cdec]');
+      const inc = e.target.closest('[data-cinc]');
+      const rm = e.target.closest('[data-crm]');
+      if (dec) { const it = cartStore.get().find((x) => x.productId === dec.dataset.cdec); if (it) { cartStore.setQty(it.productId, it.quantity - 1); render(); } }
+      if (inc) { const it = cartStore.get().find((x) => x.productId === inc.dataset.cinc); if (it) { cartStore.setQty(it.productId, it.quantity + 1); render(); } }
+      if (rm) { cartStore.remove(rm.dataset.crm); render(); }
+    });
+    $('#cart-checkout-btn')?.addEventListener('click', () => openCheckoutModal(cartStore.get(), { fromCart: true }));
+  };
+  render();
+}
+
+function openCheckoutModal(items, { fromCart = false } = {}) {
+  if (!state.user) return openSignInModal('Sign in to complete your order.');
+  if (!items.length) return toast('Your cart is empty', true);
+  const sub = cartStore.subtotal(items);
+  const fee = cartStore.deliveryFee(sub);
+  const total = Math.round((sub + fee) * 100) / 100;
+  const u = state.user;
+  const payOnlineLabel = online() ? 'Pay Online (Razorpay Test Mode / Escrow)' : 'Pay from Escrow Wallet';
+
+  openModal(`<h2>Checkout</h2>
+    <div class="cart-summary-mini">
+      <span>${items.length} item${items.length === 1 ? '' : 's'} · Subtotal ${money(sub)} · Delivery ${fee === 0 ? 'Free' : money(fee)}</span>
+      <b>${money(total)}</b>
+    </div>
+    <div id="co-err" class="cm-err" role="alert" hidden></div>
+    <form class="form section" id="cof" novalidate>
+      <div class="two">
+        <div><label for="co-name">Full Name</label><input id="co-name" name="fullName" required value="${esc(u.name || '')}"></div>
+        <div><label for="co-phone">Phone</label><input id="co-phone" name="phone" type="tel" required placeholder="10-digit mobile"></div>
+      </div>
+      <div><label for="co-addr">Delivery Address</label><textarea id="co-addr" name="deliveryAddress" required style="min-height:66px" placeholder="House name, road, landmark"></textarea></div>
+      <div class="two">
+        <div><label for="co-dist">District</label><select id="co-dist" name="district" required></select></div>
+        <div><label for="co-sub">Sub-District / Block</label><select id="co-sub" name="subDistrict"></select></div>
+      </div>
+      <div>
+        <label>Payment Option</label>
+        <div class="pay-options">
+          <label class="pay-opt"><input type="radio" name="paymentMethod" value="${online() ? 'online' : 'escrow'}" checked><span>${icon('shield')}<b>${payOnlineLabel}</b></span></label>
+          <label class="pay-opt"><input type="radio" name="paymentMethod" value="cod"><span>${icon('truck')}<b>Cash on Delivery (COD)</b></span></label>
+        </div>
+      </div>
+      <button class="btn block" type="submit">${icon('lock')}<span>Place Order · ${money(total)}</span></button>
+    </form>`);
+  window.bindDistrictPair?.($('#co-dist'), $('#co-sub'), {
+    initialDistrict: u.district || '',
+    initialSubDistrict: u.subDistrict || '',
+    extraDistricts: state.meta.districts || [],
+  });
+  const f = $('#cof'), errEl = $('#co-err');
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errEl.hidden = true;
+    const fullName = f.fullName.value.trim();
+    const phone = f.phone.value.trim();
+    const deliveryAddress = f.deliveryAddress.value.trim();
+    const district = f.district.value;
+    const subDistrict = f.subDistrict.value;
+    const paymentMethod = f.paymentMethod.value;
+    if (!fullName || !phone || !deliveryAddress) {
+      errEl.textContent = 'Please fill in your name, phone number, and delivery address.';
+      errEl.hidden = false;
+      return;
+    }
+    const btn = f.querySelector('[type=submit]');
+    btn.disabled = true; btn.querySelector('span').textContent = 'Placing order…';
+    try {
+      // Group items by seller so each farmer receives their own tracked order & payment record
+      const bySeller = new Map();
+      for (const it of items) {
+        const k = it.farmerId || 'default';
+        if (!bySeller.has(k)) bySeller.set(k, []);
+        bySeller.get(k).push(it);
+      }
+      const placed = [];
+      let feeLeft = fee;
+      for (const [, sellerItems] of bySeller.entries()) {
+        const o = await api('/orders', {
+          method: 'POST',
+          body: {
+            items: sellerItems.map((x) => ({ productId: x.productId, quantity: x.quantity })),
+            fullName, phone, deliveryAddress, district, subDistrict,
+            paymentMethod, deliveryFee: feeLeft,
+          },
+        });
+        feeLeft = 0;
+        placed.push(o);
+      }
+      if (fromCart) cartStore.clear();
+      await refreshUser();
+      if (placed.some((o) => o.checkout)) {
+        closeModal();
+        location.hash = '#/orders';
+        await payOrder(placed.find((o) => o.checkout));
+        return;
+      }
+      const first = placed[0];
+      openModal(`<div class="order-confirm">
+        <div class="oc-ico">${icon('check')}</div>
+        <h2>Order Confirmed!</h2>
+        <p class="muted small">Order ID${placed.length > 1 ? 's' : ''}: <b>${placed.map((o) => '#' + esc(o.id.slice(0, 8).toUpperCase())).join(', ')}</b></p>
+        <div class="paybox row spread"><span>Total (${paymentMethod === 'cod' ? 'Cash on Delivery' : 'Escrow'})</span><b>${money(placed.reduce((s, o) => s + o.total, 0))}</b></div>
+        <p class="muted small">Recorded on the blockchain ledger${first.txs?.[0] ? ` (block #${first.txs[0].block})` : ''}.</p>
+        <div class="row section" style="gap:.5rem">
+          <a class="btn block" href="#/orders" data-close>Track Order</a>
+          <button type="button" class="btn secondary small" data-close>Close</button>
+        </div>
+      </div>`, { close: false });
+    } catch (err) {
+      errEl.textContent = err.message || 'Could not place order. Please try again.';
+      errEl.hidden = false;
+    } finally {
+      btn.disabled = false; btn.querySelector('span').textContent = `Place Order · ${money(total)}`;
+    }
+  });
+}
+
 async function showProduct(id) {
   const [p, trace] = await Promise.all([api(`/products/${id}`), api(`/trace/${id}`)]);
   const listing = trace.find((t) => t.type === 'PRODUCT_LISTED');
   const sold = trace.filter((t) => t.type === 'ORDER_DELIVERED').length;
-  const buyer = state.user?.role === 'consumer';
+  const isOwn = Boolean(state.user && state.user.id === p.farmerId);
+  let qty = 1;
   openModal(`
-    <div class="row" style="flex-wrap:nowrap"><div class="item"><div class="ico" style="width:56px;height:56px;font-size:2rem">${p.photos?.[0] ? `<img src="${esc(p.photos[0])}" alt="" style="width:56px;height:56px;object-fit:cover;border-radius:14px">` : productEmoji(p)}</div></div>
-      <div><h2 style="margin:0"${ml(p.name)}>${esc(p.name)}</h2>
-        <a class="muted small farm-link" href="#/farmer/${esc(p.farmerId)}" data-close${ml(p.farmName || p.farmerName)}>${esc(p.farmName || p.farmerName)} · ${esc([p.subDistrict, p.district].filter(Boolean).join(', '))}${icon('chevron')}</a></div></div>
-    ${p.photos?.length > 1 ? `<div class="previews section">${p.photos.map((src) => `<div class="pv"><img src="${esc(src)}" alt=""></div>`).join('')}</div>` : ''}
-    <div class="row section"><span class="price" style="font-size:1.4rem">${money(p.price)} <small>/ ${esc(p.unit)}</small></span>
-      <span class="muted small">${p.stock} ${esc(p.unit)} available</span></div>
-    <div class="row" style="gap:.35rem"><span class="tag grey">${esc(p.category)}</span>${p.isSeedSeller ? '<span class="tag badge-expert">Seed Sellers Corner</span>' : ''}${harvestTag(p.harvestDate)}${p.organic ? '<span class="tag">Organic</span>' : ''}${sold ? `<span class="tag grey">${sold} delivered</span>` : ''}</div>
+    <div class="pd-gallery">
+      ${p.photos?.length ? `<img class="pd-hero-img" id="pd-hero-img" src="${esc(p.photos[0])}" alt="${esc(p.name)}">` : `<div class="pd-hero-ph">${productEmoji(p)}</div>`}
+      ${p.photos?.length > 1 ? `<div class="pd-thumbs">${p.photos.map((src, i) => `<button type="button" class="pd-thumb ${i === 0 ? 'active' : ''}" data-pd-src="${esc(src)}"><img src="${esc(src)}" alt=""></button>`).join('')}</div>` : ''}
+    </div>
+    <div class="row" style="gap:.35rem;margin-top:.65rem;flex-wrap:wrap">
+      <span class="tag grey">${esc(p.category)}</span>
+      ${p.organic ? '<span class="tag">Organic / Verified</span>' : ''}
+      ${p.isSeedSeller ? '<span class="tag badge-expert">Seed Sellers Corner</span>' : ''}
+      ${sold ? `<span class="tag grey">${sold} delivered</span>` : ''}
+    </div>
+    <h2 style="margin:.45rem 0 .25rem"${ml(p.name)}>${esc(p.name)}</h2>
+    <div class="row spread" style="align-items:baseline">
+      <span class="price" style="font-size:1.45rem">${money(p.price)} <small>/ ${esc(p.unit)}</small></span>
+      <span class="small ${p.stock > 0 ? 'ok' : 'bad'}"><b>${p.stock}</b> ${esc(p.unit)} in stock</span>
+    </div>
+    <div class="pd-seller card section">
+      <div>
+        <a class="who" href="#/farmer/${esc(p.farmerId)}" data-close${ml(p.farmName || p.farmerName)}>${esc(p.farmName || p.farmerName)}</a>
+        <div class="muted small">${icon('pin')}${esc([p.subDistrict, p.district].filter(Boolean).join(', '))}</div>
+      </div>
+      ${!isOwn ? `<button type="button" class="btn secondary small" id="pd-chat-seller">${icon('message')}Chat with Seller</button>` : ''}
+    </div>
     ${p.description ? `<p class="section">${esc(p.description)}</p>` : ''}
     ${p.youtubeUrl ? `<div class="section">${youtubeCard(p.youtubeUrl, p.name)}</div>` : ''}
     ${listing ? `<details class="section"><summary class="small">${icon('ledger')}<b>Verified on blockchain</b> · block #${listing.block}</summary>
       <div class="small muted" style="margin-top:.4rem">Listed by seller wallet <span class="mono">${esc(short(listing.from, 18))}</span>. Signature verified. ${trace.length} ledger event(s). <a href="#/ledger" data-close>View ledger</a></div></details>` : ''}
-    ${buyer ? `<form class="form section" id="of">
-        <div class="two"><div><label for="qty">Quantity (${esc(p.unit)})</label><input id="qty" name="quantity" type="number" inputmode="${p.wholeUnits ? 'numeric' : 'decimal'}" min="${p.wholeUnits ? 1 : 0.01}" step="${p.wholeUnits ? 1 : 'any'}" max="${p.stock}" value="1" required></div>
-          <div><label for="phone">Phone</label><input id="phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" ${online() ? 'required' : ''} placeholder="10-digit mobile"></div></div>
-        <div><label for="addr">Delivery address</label><textarea id="addr" name="deliveryAddress" required autocomplete="street-address" style="min-height:72px"></textarea></div>
-        <div class="paybox row spread"><span>Total</span><span class="price" id="tot">${money(p.price)}</span></div>
-        ${online() && state.meta.payments.testMode ? `<div class="test-banner">${icon('flask')}<span>Test mode: no real money is charged. Use Razorpay test UPI (success@razorpay) or test card 4111 1111 1111 1111.</span></div>` : ''}
-        <button class="btn block" type="submit">${icon('lock')}${online() ? 'Pay securely with UPI / Card' : 'Pay from wallet & order'}</button>
-        ${online() ? '' : `<div class="muted small">Wallet balance: ${money(state.user.balance)}</div>`}
-      </form>`
-      : state.user ? '' : '<a href="#/login" class="btn block section" data-close>Sign in as Buyer to order</a>'}`);
+    ${isOwn ? `<div class="muted small section">This is your own listing. Manage stock &amp; price inside <a href="#/hub" data-close>Seller &amp; Work Hub</a>.</div>`
+      : p.stock <= 0 ? '<div class="empty section">Currently out of stock.</div>'
+      : `<div class="pd-buy-bar section">
+          <div class="qty-stepper" aria-label="Quantity">
+            <button type="button" id="pd-dec" aria-label="Decrease quantity">−</button>
+            <span id="pd-qty">1</span>
+            <button type="button" id="pd-inc" aria-label="Increase quantity">+</button>
+          </div>
+          <div class="row" style="flex:1;gap:.45rem">
+            <button type="button" class="btn secondary" style="flex:1" id="pd-add-cart">${icon('cart')}Add to Cart</button>
+            <button type="button" class="btn" style="flex:1" id="pd-buy-now">Buy Now</button>
+          </div>
+        </div>`}`);
+
   bindYouTubePlayers($('#modal-body'));
-  const f = $('#of');
-  if (!f) return;
-  f.quantity.addEventListener('input', () => ($('#tot').textContent = money((Number(f.quantity.value) || 0) * p.price)));
-  onSubmit(f, async (d) => {
-    const o = await api('/orders', { method: 'POST', body: { productId: p.id, ...d } });
+  $('#modal-body').querySelectorAll('[data-pd-src]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $('#pd-hero-img').src = btn.dataset.pdSrc;
+      $('#modal-body').querySelectorAll('.pd-thumb').forEach((x) => x.classList.toggle('active', x === btn));
+    });
+  });
+  $('#pd-chat-seller')?.addEventListener('click', async () => {
+    if (!state.user) return openSignInModal('Sign in to chat with this seller.');
+    try {
+      await api('/community/conversations', { method: 'POST', body: { userId: p.farmerId } });
+      closeModal();
+      location.hash = '#/community/chats';
+    } catch (err) { toast(err.message, true); }
+  });
+  const syncQty = () => { const el = $('#pd-qty'); if (el) el.textContent = String(qty); };
+  $('#pd-dec')?.addEventListener('click', () => { qty = Math.max(1, qty - 1); syncQty(); });
+  $('#pd-inc')?.addEventListener('click', () => { qty = Math.min(p.stock, qty + 1); syncQty(); });
+  $('#pd-add-cart')?.addEventListener('click', () => {
+    cartStore.add(p, qty);
+    toast(`Added ${qty} ${p.unit} of ${p.name} to cart`);
     closeModal();
-    if (!o.checkout) { toast('Order placed. Payment is held in escrow.'); await refreshUser(); }
-    location.hash = '#/orders';
-    if (o.checkout) await payOrder(o);
+  });
+  $('#pd-buy-now')?.addEventListener('click', () => {
+    openCheckoutModal([{
+      productId: p.id, name: p.name, unit: p.unit, price: p.price, stock: p.stock,
+      quantity: qty, photo: p.photos?.[0] || '', farmerId: p.farmerId, farmerName: p.farmName || p.farmerName,
+    }], { fromCart: false });
   });
 }
 
@@ -1520,18 +2549,44 @@ async function payOrder(o) {
 }
 
 function orderItem(o, role) {
-  const [label, color, step] = STATUS[o.status] || [o.status, 'grey', 0];
+  const stepMap = { PENDING_PAYMENT: 0, PENDING: 1, PLACED: 1, CONFIRMED: 2, PACKED: 3, SHIPPED: 4, DELIVERED: 5 };
+  const labelMap = {
+    PENDING_PAYMENT: ['Awaiting Payment', 'amber'],
+    PENDING: ['Pending', 'amber'],
+    PLACED: ['Pending', 'amber'],
+    CONFIRMED: ['Confirmed', 'blue'],
+    PACKED: ['Packed', 'blue'],
+    SHIPPED: ['Shipped', 'blue'],
+    DELIVERED: ['Delivered', ''],
+    REJECTED: ['Rejected', 'grey'],
+    CANCELLED: ['Cancelled', 'grey'],
+  };
+  const [label, color] = labelMap[o.status] || [o.status, 'grey'];
+  const step = stepMap[o.status] ?? 0;
   let actions = '';
-  if (role === 'farmer' && o.status === 'PLACED') actions = `<button class="btn small" data-action="ship" data-order="${o.id}">${icon('truck')}Mark shipped</button><button class="btn danger small" data-action="reject" data-order="${o.id}">${icon('x')}Reject & refund</button>`;
-  if (role === 'consumer' && o.status === 'SHIPPED') actions = `<button class="btn small" data-action="deliver" data-order="${o.id}">${icon('check')}Confirm delivery</button>`;
-  if (role === 'consumer' && o.status === 'PENDING_PAYMENT') actions = `<button class="btn small" data-action="pay" data-order="${o.id}">Pay ${money(o.total)}</button><button class="btn secondary small" data-action="cancel" data-order="${o.id}">Cancel</button>`;
-  return `<div class="card item">
+  if (role === 'farmer') {
+    if (['PLACED', 'PENDING'].includes(o.status)) {
+      actions = `<button class="btn small" data-next-status="CONFIRMED" data-order="${o.id}">${icon('check')}Accept Order</button><button class="btn danger small" data-next-status="REJECTED" data-order="${o.id}">${icon('x')}Reject</button>`;
+    } else if (o.status === 'CONFIRMED') {
+      actions = `<button class="btn small" data-next-status="PACKED" data-order="${o.id}">Mark Packed</button>`;
+    } else if (o.status === 'PACKED') {
+      actions = `<button class="btn small" data-next-status="SHIPPED" data-order="${o.id}">${icon('truck')}Mark Shipped</button>`;
+    } else if (o.status === 'SHIPPED') {
+      actions = `<button class="btn small" data-next-status="DELIVERED" data-order="${o.id}">${icon('check')}Mark Delivered</button>`;
+    }
+  } else if (role === 'consumer') {
+    if (o.status === 'SHIPPED') actions = `<button class="btn small" data-action="confirm-delivery" data-order="${o.id}">${icon('check')}Confirm Delivery</button>`;
+    if (o.status === 'PENDING_PAYMENT') actions = `<button class="btn small" data-action="pay" data-order="${o.id}">Pay ${money(o.total)}</button><button class="btn secondary small" data-action="cancel" data-order="${o.id}">Cancel</button>`;
+  }
+  const payBadge = o.paymentMethod === 'COD' ? 'COD' : (o.payment?.status === 'RELEASED' ? 'Escrow Released' : 'Paid via Escrow');
+  const stageNames = ['Pending', 'Confirmed', 'Packed', 'Shipped', 'Delivered'];
+  return `<div class="card item order-card">
     <div class="top"><div class="ico">${icon('orders')}</div><div class="main">
       <div class="row spread"><b>${esc(o.productName)}</b><span class="tag ${color}">${label}</span></div>
-      <div class="muted small">${o.quantity} ${esc(o.unit)} · ${money(o.total)} · ${esc(role === 'farmer' ? o.buyerName : o.farmerName)}</div>
-      <div class="muted small">${when(o.createdAt)}${o.paymentMethod ? ` · paid by ${esc(o.paymentMethod.toUpperCase())}` : ''}</div>
+      <div class="muted small">#${esc(o.id.slice(0, 6).toUpperCase())} · ${money(o.total)} · ${esc(payBadge)} · ${esc(role === 'farmer' ? o.buyerName : o.farmerName)}</div>
+      <div class="muted small">${when(o.createdAt)}${(o.items || []).length > 1 ? ` · ${o.items.length} items` : ` · ${o.quantity} ${esc(o.unit)}`}</div>
       ${role === 'farmer' ? `<div class="small contact"><span>${icon('pin')}${esc(o.deliveryAddress)}</span>${o.phone ? `<a href="tel:${esc(o.phone)}">${icon('phone')}${esc(o.phone)}</a>` : ''}</div>` : ''}
-      ${step ? `<div class="steps" aria-label="Progress"><i class="on"></i><i class="${step >= 2 ? 'on' : ''}"></i><i class="${step >= 3 ? 'on' : ''}"></i></div>` : ''}
+      ${step > 0 ? `<div class="order-stepper" aria-label="Order progress">${stageNames.map((nm, idx) => `<span class="${step >= idx + 1 ? 'done' : ''}"><i></i>${nm}</span>`).join('')}</div>` : ''}
     </div></div>
     ${actions ? `<div class="actions">${actions}</div>` : ''}</div>`;
 }
@@ -1547,34 +2602,61 @@ async function orderAction(orderId, action) {
 function productForm(p = {}) {
   const edit = Boolean(p.id);
   const cats = ['Fruits', 'Vegetables', 'Grains', 'Seeds', 'Agri-Rentals', 'Spices', 'Dairy', 'Other'];
+  const units = ['kg', 'packet', 'day', 'acre', 'piece', 'litre', 'bunch'];
+  const curUnit = p.unit || 'kg';
   return `<form class="form" id="pf">
-    ${edit ? '' : `<div><label>Item / Equipment name</label><input name="name" required maxlength="80" placeholder="e.g. Uma Paddy Seeds or Power Tiller"></div>
-    <div class="two"><div><label>Category</label><select name="category">${cats.map((c) => `<option>${c}</option>`).join('')}</select></div>
-      <div><label>Unit</label><input name="unit" required value="kg" maxlength="20" placeholder="kg / packet / day / hour"></div></div>`}
-    <div class="two"><div><label>Price (${online() ? '₹' : '₳'} per unit)</label><input name="price" type="number" inputmode="decimal" min="0.01" step="0.01" required value="${p.price ?? ''}"></div>
-      <div><label>Stock / Units available</label><input name="stock" type="number" inputmode="decimal" min="0" step="any" required value="${p.stock ?? ''}"></div></div>
+    <div><label>Title / Product name</label><input name="name" required maxlength="80" value="${esc(p.name || '')}" placeholder="e.g. Uma Paddy Seeds or Nendran Banana"></div>
+    <div class="two">
+      <div><label>Category</label><select name="category">${cats.map((c) => `<option value="${c}" ${c === p.category ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+      <div><label>Unit</label><select name="unit">${[...new Set([curUnit, ...units])].map((u) => `<option value="${esc(u)}" ${u === curUnit ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select></div>
+    </div>
+    <div class="two">
+      <div><label>Price (${online() ? '₹' : '₹ / ₳'} per unit)</label><input name="price" type="number" inputmode="decimal" min="0.01" step="0.01" required value="${p.price ?? ''}"></div>
+      <div><label>Available Stock</label><input name="stock" type="number" inputmode="decimal" min="0" step="any" required value="${p.stock ?? ''}"></div>
+    </div>
+    <div class="two">
+      <div><label for="pf-dist">District</label><select id="pf-dist" name="district" required></select></div>
+      <div><label for="pf-sub">Sub-District / Block</label><select id="pf-sub" name="subDistrict"></select></div>
+    </div>
+    <div><label>Description <span class="muted">(optional)</span></label><textarea name="description" maxlength="600" style="min-height:70px" placeholder="Quality, harvest notes, pickup details…">${esc(p.description || '')}</textarea></div>
+    <div><label>Paste Image URL <span class="muted">(optional)</span></label><input name="imageUrl" type="url" placeholder="https://example.com/product.jpg" value="${esc(p.photos?.[0]?.startsWith('http') ? p.photos[0] : '')}"></div>
+    ${pickerHtml(4, 'Upload Product Photos')}
     ${harvestInput(p.harvestDate || '')}
-    <div><label for="prod-yt">YouTube Demo Video URL <span class="muted">(optional)</span></label><input id="prod-yt" name="youtubeUrl" type="url" inputmode="url" value="${esc(p.youtubeUrl || '')}" placeholder="https://www.youtube.com/watch?v=..."></div>
-    ${edit ? '' : `<div><label>Description <span class="muted">(optional)</span></label><textarea name="description" maxlength="600" style="min-height:70px"></textarea></div>
-    ${pickerHtml(4, 'Add photos')}
-    <label class="check"><input type="checkbox" name="organic"> Organic / Certified heirloom</label>`}
-    <button class="btn block" type="submit">${edit ? 'Save changes' : 'List on marketplace'}</button></form>`;
+    <label class="check"><input type="checkbox" name="organic" ${p.organic ? 'checked' : ''}> Organic / Certified</label>
+    <button class="btn block" type="submit">${edit ? 'Save changes' : 'Add Product to Marketplace'}</button></form>`;
 }
 
-function addProductModal() {
-  openModal('<h2>New Marketplace Listing</h2><p class="muted small">Produce, grains, seeds, or agri-rentals — recorded on the blockchain.</p>' + productForm());
+function addProductModal(onDone) {
+  openModal('<h2>Add Product</h2><p class="muted small">List produce, grains, seeds, or agri-rentals on the root Marketplace.</p>' + productForm());
   const f = $('#pf');
+  window.bindDistrictPair?.($('#pf-dist'), $('#pf-sub'), {
+    initialDistrict: state.user?.district || '',
+    initialSubDistrict: state.user?.subDistrict || '',
+    extraDistricts: state.meta.districts || [],
+  });
   const picker = photoPicker(f.querySelector('.picker'), { max: 4 });
   onSubmit(f, async (d) => {
     const up = picker.count() ? await picker.upload() : { photos: [] };
-    await api('/products', { method: 'POST', body: { ...d, photos: up.photos } });
-    closeModal(); toast('Listed on the marketplace'); route();
+    await api('/listings', { method: 'POST', body: { ...d, photos: up.photos } });
+    closeModal(); toast('Product added to Marketplace');
+    if (onDone) onDone(); else route();
   });
 }
 
 function editProductModal(p) {
-  openModal(`<h2>${esc(p.name)}</h2>` + productForm(p));
-  onSubmit($('#pf'), async (d) => { await api(`/products/${p.id}`, { method: 'PATCH', body: d }); closeModal(); toast('Saved'); route(); });
+  openModal(`<h2>Edit ${esc(p.name)}</h2>` + productForm(p));
+  const f = $('#pf');
+  window.bindDistrictPair?.($('#pf-dist'), $('#pf-sub'), {
+    initialDistrict: p.district || state.user?.district || '',
+    initialSubDistrict: p.subDistrict || state.user?.subDistrict || '',
+    extraDistricts: state.meta.districts || [],
+  });
+  const picker = photoPicker(f.querySelector('.picker'), { max: 4 });
+  onSubmit(f, async (d) => {
+    const up = picker.count() ? await picker.upload() : { photos: [] };
+    await api(`/listings/${p.id}`, { method: 'PUT', body: { ...d, photos: up.photos } });
+    closeModal(); toast('Product updated'); route();
+  });
 }
 
 function requireRole(...roles) {
@@ -1610,19 +2692,16 @@ function authShellHtml(activeTab, bodyHtml) {
 
 function demoAccountsCardHtml() {
   const accounts = [
-    ['farmer@demo.in', 'Farmer', 'Thrissur · Chalakudy'],
-    ['officer@demo.in', 'Krishi Bhavan Officer', 'Code: KRISHI-DEMO'],
-    ['buyer@demo.in', 'Buyer', 'Ernakulam'],
-    ['vendor@demo.in', 'Seed & Equip Seller', 'Thrissur'],
-    ['mentor@demo.in', 'Mentor / Expert', 'Wayanad'],
-    ['dev@demo.in', 'Developer', 'Code: ROOT-DEV'],
+    ['farmer@demo.in', 'Public User / Farmer', 'demo1234', 'Buy, sell, post & chat'],
+    ['officer@demo.in', 'Krishi Bhavan Officer', 'demo1234', 'Scoped Panchayath portal'],
+    ['suryaputhran2006@gmail.com', 'Developer / Admin', 'test123', 'Full Admin Control Panel'],
   ];
   return `<details class="auth-demo">
-    <summary><span>${icon('key')} Demo Accounts <span class="muted small">(password: demo1234)</span></span>${icon('chevron')}</summary>
+    <summary><span>${icon('key')} Demo Accounts</span>${icon('chevron')}</summary>
     <div class="auth-demo-body">
-      <p class="muted small" style="margin:0">Tap any role to sign in instantly for testing:</p>
+      <p class="muted small" style="margin:0">Tap an account tier to sign in for testing:</p>
       <div class="demo-mini-grid">
-        ${accounts.map(([email, label, sub]) => `<button type="button" class="demo-chip" data-quick-demo="${email}"><b>${label}</b><span>${sub}</span></button>`).join('')}
+        ${accounts.map(([email, label, pw, sub]) => `<button type="button" class="demo-chip" data-quick-demo="${email}" data-quick-pw="${pw}"><b>${label}</b><span>${sub}</span></button>`).join('')}
       </div>
     </div>
   </details>`;
@@ -1632,9 +2711,9 @@ function bindDemoQuickButtons(root, alertFn) {
   root.querySelectorAll('[data-quick-demo]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       btn.disabled = true;
-      alertFn('Signing into demo account…', 'info');
+      alertFn('Signing into account…', 'info');
       try {
-        const res = await api('/login', { method: 'POST', body: { email: btn.dataset.quickDemo, password: 'demo1234' } });
+        const res = await api('/login', { method: 'POST', body: { email: btn.dataset.quickDemo, password: btn.dataset.quickPw || 'demo1234' } });
         await authDone(res, { remember: true });
       } catch (err) {
         btn.disabled = false;
@@ -1795,7 +2874,7 @@ $('#top-search-btn')?.addEventListener('click', () => {
 });
 $('#top-create-btn')?.addEventListener('click', () => composeSheet(() => {
   const seg = location.hash.replace(/^#\/?/, '').split('/')[0] || 'feeds';
-  if (['feeds', 'reels', 'account', 'farmer'].includes(seg)) route();
+  if (['feeds', 'account', 'farmer'].includes(seg)) route();
 }));
 const syncOnline = () => ($('#offline').hidden = navigator.onLine);
 window.addEventListener('online', syncOnline);
@@ -1816,25 +2895,35 @@ function route() {
 }
 
 async function renderRoute() {
-  const [, name = 'feeds', arg] = location.hash.replace(/^#/, '').split('/');
+  videoController.deactivateCurrent();
+  const rawHash = location.hash.replace(/^#/, '');
+  const [pathPart, qsPart = ''] = rawHash.split('?');
+  const parts = pathPart.replace(/^\//, '').split('/');
+  const name = parts[0] || 'feeds';
+  const arg = parts[1];
+  const hashQuery = new URLSearchParams(qsPart);
   const fn = views[name] || views.feeds;
   state.cleanups.splice(0).forEach((f) => f());
   const fresh = view.cloneNode(false);
   view.replaceWith(fresh);
   view = fresh;
   closeModal();
-  document.body.classList.toggle('reels-mode', name === 'reels');
   renderChrome();
   renderRightRail(name === 'feeds' && !arg);
+  document.body.classList.toggle('community-chat-mode', name === 'community' && (!arg || ['chats', 'groups', 'farmers'].includes(arg)));
   window.scrollTo(0, 0);
-  try { await fn(arg && decodeURIComponent(arg)); } catch (e) { view.innerHTML = `<div class="empty card">${esc(e.message)}</div>`; }
-  if (['farmer', 'mentor', 'officer'].includes(state.user?.role)) refreshCommunity().then(renderChrome);
+  try { await fn(arg && decodeURIComponent(arg), hashQuery); } catch (e) { view.innerHTML = `<div class="empty card">${esc(e.message)}</div>`; }
+  if (['user', 'farmer', 'mentor', 'officer'].includes(state.user?.role)) refreshCommunity().then(renderChrome);
 }
 
 window.addEventListener('hashchange', route);
 (async () => {
   syncOnline();
   try { state.meta = await api('/meta'); } catch { /* offline: defaults */ }
+  try {
+    const locs = await api('/locations');
+    window.setDynamicLocations?.(locs.map);
+  } catch { /* offline: defaults */ }
   try { state.settings = { ...state.settings, ...(await api('/settings')) }; } catch { /* offline: defaults */ }
   applySettings();
   await refreshUser();

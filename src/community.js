@@ -84,11 +84,19 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
   const isMentorEligible = (u) => u.role === 'mentor' || (u.role === 'farmer' && isVeteran(u));
 
   // Public shape of a person: never spread the user (it holds keys, password, email).
-  const card = (u) => (u ? {
-    id: u.id, name: u.name, role: u.role, district: u.district, subDistrict: u.subDistrict || '',
-    place: u.place || '', farmName: u.farmName || '',
-    yearsFarming: u.yearsFarming ?? null, crops: u.crops || [], veteran: u.role === 'farmer' && isVeteran(u),
-  } : { id: null, name: 'Deleted user', role: null, district: '', subDistrict: '', place: '', farmName: '', yearsFarming: null, crops: [], veteran: false });
+  const card = (u) => {
+    if (!u) return { id: null, name: 'Deleted user', role: null, tier: 'user', district: '', subDistrict: '', panchayath: '', place: '', farmName: '', yearsFarming: null, crops: [], veteran: false, is_mentor: false, mentor_scope: null, mentor_specialty: '' };
+    const tier = ['admin', 'developer'].includes(u.role) ? 'admin' : u.role === 'officer' ? 'officer' : 'user';
+    const is_mentor = Boolean(u.is_mentor || u.role === 'mentor' || (u.role === 'farmer' && isVeteran(u)));
+    const panchayath = u.panchayath || u.subDistrict || '';
+    return {
+      id: u.id, name: u.name, role: u.role, tier, district: u.district, subDistrict: panchayath, panchayath,
+      place: u.place || '', farmName: u.farmName || '',
+      yearsFarming: u.yearsFarming ?? null, crops: u.crops || [], veteran: u.role === 'farmer' && isVeteran(u),
+      is_mentor, mentor_scope: is_mentor ? (u.mentor_scope || (u.role === 'mentor' ? 'district' : 'panchayath')) : null,
+      mentor_specialty: u.mentor_specialty || '',
+    };
+  };
 
   const list = (v, name, { maxItems = 12, max = 40 } = {}) => {
     if (v === undefined || v === null || v === '') return [];
@@ -126,9 +134,17 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
   });
 
   const applyProfile = (user, body) => {
-    if (body.subDistrict !== undefined) user.subDistrict = str(body.subDistrict, 'Sub-District', { max: 80, required: false });
+    if (body.panchayath !== undefined) {
+      const pVal = str(body.panchayath, 'Panchayath', { max: 80, required: false });
+      user.panchayath = pVal;
+      user.subDistrict = pVal;
+    } else if (body.subDistrict !== undefined) {
+      const sdVal = str(body.subDistrict, 'Sub-District', { max: 80, required: false });
+      user.subDistrict = sdVal;
+      user.panchayath = sdVal;
+    }
     if (body.place !== undefined) user.place = str(body.place, 'Place', { max: 100, required: false });
-    if (!['farmer', 'mentor', 'vendor'].includes(user.role)) return;
+    if (!['user', 'farmer', 'mentor', 'vendor'].includes(user.role)) return;
     if (body.farmName !== undefined) user.farmName = str(body.farmName, 'Farm name', { max: 80, required: false });
     if (body.yearsFarming !== undefined) user.yearsFarming = years(body.yearsFarming);
     if (body.crops !== undefined) user.crops = list(body.crops, 'Crops');
@@ -161,7 +177,7 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
 
   // ---------- media uploads (raw body, handled before JSON parsing) ----------
   async function handleUpload(req, user) {
-    need(user, 'farmer', 'officer', 'mentor', 'vendor');
+    need(user, 'user', 'farmer', 'officer', 'mentor', 'vendor');
     const hourAgo = Date.now() - 3600e3;
     if (db.uploads.filter((x) => x.ownerId === user.id && x.at > hourAgo).length >= UPLOADS_PER_HOUR) throw new HttpError(429, 'Too many uploads this hour. Try again later.');
     const isVid = String(req.headers['content-type'] || '').startsWith('video/');
@@ -506,11 +522,330 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
   route('GET', '/api/community/summary', ({ user }) => {
     need(user);
     const mine = db.threads.filter((t) => t.ownerId === user.id || t.requesterId === user.id);
+    const dmUnread = db.conversation_members
+      .filter((cm) => cm.userId === user.id)
+      .reduce((sum, cm) => sum + db.messages.filter((m) => m.conversationId === cm.conversationId && m.senderId && m.senderId !== user.id && m.at > (cm.lastReadAt || 0)).length, 0);
+    const grpUnread = db.group_members
+      .filter((gm) => gm.userId === user.id)
+      .reduce((sum, gm) => sum + db.messages.filter((m) => m.groupId === gm.groupId && m.senderId && m.senderId !== user.id && m.at > (gm.lastReadAt || 0)).length, 0);
+    const threadUnread = mine.reduce((n, t) => n + unreadIn(t, user.id), 0);
     return { body: {
-      unread: mine.reduce((n, t) => n + unreadIn(t, user.id), 0),
+      unread: threadUnread + dmUnread + grpUnread,
       pending: mine.filter((t) => t.ownerId === user.id && t.status === 'pending').length,
-      attention: mine.filter((t) => unreadIn(t, user.id) > 0 || (t.ownerId === user.id && t.status === 'pending')).length,
+      attention: mine.filter((t) => unreadIn(t, user.id) > 0 || (t.ownerId === user.id && t.status === 'pending')).length + (dmUnread > 0 ? 1 : 0) + (grpUnread > 0 ? 1 : 0),
     } };
+  });
+
+  // ---------- Community Chat Hub (direct chats, farmer groups & directory) ----------
+  const commMsgView = (m) => ({
+    id: m.id,
+    conversationId: m.conversationId || null,
+    groupId: m.groupId || null,
+    senderId: m.senderId || m.from || null,
+    sender: (m.senderId || m.from) ? card(userById(m.senderId || m.from)) : null,
+    text: m.text,
+    system: Boolean(m.system),
+    at: m.at,
+  });
+
+  const convUnread = (convId, uid) => {
+    const cm = db.conversation_members.find((x) => x.conversationId === convId && x.userId === uid);
+    if (!cm) return 0;
+    return db.messages.filter((m) => m.conversationId === convId && m.senderId && m.senderId !== uid && m.at > (cm.lastReadAt || 0)).length;
+  };
+
+  const convView = (c, uid) => {
+    const members = db.conversation_members.filter((x) => x.conversationId === c.id);
+    const otherMem = members.find((x) => x.userId !== uid) || members[0];
+    const msgs = db.messages.filter((m) => m.conversationId === c.id);
+    const last = msgs[msgs.length - 1];
+    return {
+      id: c.id,
+      kind: 'direct',
+      other: card(userById(otherMem?.userId)),
+      unread: convUnread(c.id, uid),
+      lastMessage: last ? { text: last.text, at: last.at, senderId: last.senderId || last.from || null } : null,
+      updatedAt: c.updatedAt || c.createdAt,
+      createdAt: c.createdAt,
+    };
+  };
+
+  const groupUnread = (gid, uid) => {
+    if (!uid) return 0;
+    const gm = db.group_members.find((x) => x.groupId === gid && x.userId === uid);
+    if (!gm) return 0;
+    return db.messages.filter((m) => m.groupId === gid && m.senderId && m.senderId !== uid && m.at > (gm.lastReadAt || 0)).length;
+  };
+
+  const groupView = (g, uid, { withMembers = false } = {}) => {
+    const mems = db.group_members.filter((x) => x.groupId === g.id);
+    const msgs = db.messages.filter((m) => m.groupId === g.id);
+    const last = msgs[msgs.length - 1];
+    const meMem = uid ? mems.find((x) => x.userId === uid) : null;
+    const out = {
+      id: g.id,
+      kind: 'group',
+      name: g.name,
+      description: g.description || '',
+      cropFocus: g.cropFocus || '',
+      district: g.district || 'ALL',
+      subDistrict: g.subDistrict || '',
+      createdBy: g.createdBy || null,
+      memberCount: mems.length,
+      isMember: Boolean(meMem),
+      myRole: meMem?.role || null,
+      unread: groupUnread(g.id, uid),
+      lastMessage: last ? {
+        text: last.text,
+        at: last.at,
+        senderId: last.senderId || null,
+        senderName: last.senderId ? (userById(last.senderId)?.name || 'Member') : '',
+      } : null,
+      updatedAt: g.updatedAt || g.createdAt,
+      createdAt: g.createdAt,
+    };
+    if (withMembers) {
+      out.members = mems.map((m) => ({
+        ...card(userById(m.userId)),
+        groupRole: m.role || 'member',
+        joinedAt: m.joinedAt,
+      }));
+    }
+    return out;
+  };
+
+  const findConv = (cid, user) => {
+    const c = db.conversations.find((x) => x.id === cid);
+    if (!c) throw new HttpError(404, 'Conversation not found');
+    const isMem = db.conversation_members.some((x) => x.conversationId === cid && x.userId === user.id);
+    if (!isMem) throw new HttpError(403, 'You are not a member of this conversation');
+    return c;
+  };
+
+  const findGroup = (gid) => {
+    const g = db.groups.find((x) => x.id === gid);
+    if (!g) throw new HttpError(404, 'Group not found');
+    return g;
+  };
+
+  route('GET', '/api/community/farmers', ({ user, query }) => {
+    const q = query.get('q') || '';
+    const district = query.get('district') || '';
+    const subDistrict = query.get('subDistrict') || '';
+    const role = query.get('role') || '';
+    const includeAll = query.get('includeAll') === '1';
+    const viewerDist = fold(user?.district || '');
+    const list_ = db.users
+      .filter((u) => (includeAll ? true : ['farmer', 'mentor', 'officer', 'vendor'].includes(u.role)))
+      .filter((u) => (!user || u.id !== user.id))
+      .filter((u) => (!role || u.role === role))
+      .filter((u) => (!district || fold(u.district) === fold(district)))
+      .filter((u) => (!subDistrict || fold(u.subDistrict || '') === fold(subDistrict)))
+      .filter((u) => matches(q, u.name, u.farmName || '', u.district, u.subDistrict || '', u.place || '', u.crops || [], u.bio || ''))
+      .sort((a, b) => {
+        const aLocal = viewerDist && fold(a.district) === viewerDist ? 1 : 0;
+        const bLocal = viewerDist && fold(b.district) === viewerDist ? 1 : 0;
+        if (bLocal !== aLocal) return bLocal - aLocal;
+        const roleRank = (r) => (r === 'mentor' ? 3 : r === 'officer' ? 2 : r === 'farmer' ? 1 : 0);
+        return (roleRank(b.role) - roleRank(a.role)) || ((b.yearsFarming || 0) - (a.yearsFarming || 0));
+      })
+      .map((u) => ({ ...card(u), bio: u.bio || '' }));
+    return { body: list_ };
+  });
+
+  route('GET', '/api/community/conversations', ({ user, query }) => {
+    need(user);
+    const q = query.get('q') || '';
+    const mineIds = new Set(db.conversation_members.filter((x) => x.userId === user.id).map((x) => x.conversationId));
+    const list_ = db.conversations
+      .filter((c) => mineIds.has(c.id))
+      .map((c) => convView(c, user.id))
+      .filter((c) => matches(q, c.other.name, c.other.district, c.other.subDistrict, c.other.crops || [], c.lastMessage?.text || ''))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return { body: list_ };
+  });
+
+  route('POST', '/api/community/conversations', ({ user, body }) => {
+    need(user);
+    const otherId = str(body.userId, 'Member');
+    if (otherId === user.id) throw new HttpError(400, 'Cannot start a chat with yourself');
+    const other = userById(otherId);
+    if (!other) throw new HttpError(404, 'Member not found');
+    const myConvs = db.conversation_members.filter((x) => x.userId === user.id).map((x) => x.conversationId);
+    const existing = db.conversations.find((c) =>
+      myConvs.includes(c.id) &&
+      db.conversation_members.some((m) => m.conversationId === c.id && m.userId === otherId)
+    );
+    if (existing) return { status: 200, body: convView(existing, user.id) };
+    const now = Date.now();
+    const conv = { id: id(), type: 'direct', createdAt: now, updatedAt: now };
+    db.conversations.push(conv);
+    db.conversation_members.push(
+      { conversationId: conv.id, userId: user.id, lastReadAt: now, joinedAt: now },
+      { conversationId: conv.id, userId: otherId, lastReadAt: 0, joinedAt: now },
+    );
+    db.save();
+    return { status: 201, body: convView(conv, user.id) };
+  });
+
+  route('GET', '/api/community/conversations/:id/messages', ({ user, params, query }) => {
+    need(user);
+    const conv = findConv(params.id, user);
+    const after = Number(query.get('after')) || 0;
+    const msgs = db.messages.filter((m) => m.conversationId === conv.id && m.at > after).sort((a, b) => a.at - b.at).map(commMsgView);
+    const cm = db.conversation_members.find((x) => x.conversationId === conv.id && x.userId === user.id);
+    if (cm && msgs.length) {
+      cm.lastReadAt = Date.now();
+      db.save();
+    } else if (cm && convUnread(conv.id, user.id) > 0) {
+      cm.lastReadAt = Date.now();
+      db.save();
+    }
+    return { body: { conversation: convView(conv, user.id), messages: msgs } };
+  });
+
+  route('POST', '/api/community/conversations/:id/messages', ({ user, params, body }) => {
+    need(user);
+    const conv = findConv(params.id, user);
+    const text = str(body.text, 'Message', { max: 1500 });
+    const now = Date.now();
+    const msg = { id: id(), conversationId: conv.id, senderId: user.id, from: user.id, text, at: now };
+    db.messages.push(msg);
+    conv.updatedAt = now;
+    const cm = db.conversation_members.find((x) => x.conversationId === conv.id && x.userId === user.id);
+    if (cm) cm.lastReadAt = now;
+    db.save();
+    return { status: 201, body: commMsgView(msg) };
+  });
+
+  route('GET', '/api/community/groups', ({ user, query }) => {
+    const q = query.get('q') || '';
+    const district = query.get('district') || '';
+    const subDistrict = query.get('subDistrict') || '';
+    const list_ = db.groups
+      .filter((g) => (!district || g.district === 'ALL' || fold(g.district) === fold(district)))
+      .filter((g) => (!subDistrict || !g.subDistrict || fold(g.subDistrict) === fold(subDistrict)))
+      .filter((g) => matches(q, g.name, g.description || '', g.cropFocus || '', g.district || '', g.subDistrict || ''))
+      .map((g) => groupView(g, user?.id))
+      .sort((a, b) => ((b.isMember ? 1 : 0) - (a.isMember ? 1 : 0)) || ((b.updatedAt || 0) - (a.updatedAt || 0)));
+    return { body: list_ };
+  });
+
+  route('GET', '/api/community/groups/:id', ({ user, params }) => {
+    const g = findGroup(params.id);
+    return { body: groupView(g, user?.id, { withMembers: true }) };
+  });
+
+  route('POST', '/api/community/groups', ({ user, body }) => {
+    need(user);
+    const name = str(body.name, 'Group name', { max: 80 });
+    const description = str(body.description, 'Description', { max: 300, required: false });
+    const cropFocus = str(body.cropFocus, 'Crop focus', { max: 40, required: false });
+    const district = str(body.district || 'ALL', 'District', { max: 60 });
+    const subDistrict = str(body.subDistrict, 'Sub-District', { max: 80, required: false });
+    const rawMembers = Array.isArray(body.memberIds) ? body.memberIds : [];
+    const now = Date.now();
+    const g = { id: id(), name, description, cropFocus, district, subDistrict, createdBy: user.id, createdAt: now, updatedAt: now };
+    db.groups.push(g);
+    const added = new Set([user.id]);
+    db.group_members.push({ groupId: g.id, userId: user.id, role: 'admin', lastReadAt: now, joinedAt: now });
+    for (const uid of rawMembers) {
+      if (!uid || added.has(uid) || !userById(uid)) continue;
+      added.add(uid);
+      db.group_members.push({ groupId: g.id, userId: uid, role: 'member', lastReadAt: 0, joinedAt: now });
+    }
+    db.messages.push({
+      id: id(),
+      groupId: g.id,
+      senderId: null,
+      text: `${user.name} created "${name}"`,
+      system: true,
+      at: now,
+    });
+    db.save();
+    return { status: 201, body: groupView(g, user.id, { withMembers: true }) };
+  });
+
+  route('GET', '/api/community/groups/:id/messages', ({ user, params, query }) => {
+    const g = findGroup(params.id);
+    const after = Number(query.get('after')) || 0;
+    const msgs = db.messages.filter((m) => m.groupId === g.id && m.at > after).sort((a, b) => a.at - b.at).map(commMsgView);
+    if (user) {
+      const gm = db.group_members.find((x) => x.groupId === g.id && x.userId === user.id);
+      if (gm && (msgs.length || groupUnread(g.id, user.id) > 0)) {
+        gm.lastReadAt = Date.now();
+        db.save();
+      }
+    }
+    return { body: { group: groupView(g, user?.id, { withMembers: true }), messages: msgs } };
+  });
+
+  route('POST', '/api/community/groups/:id/messages', ({ user, params, body }) => {
+    need(user);
+    const g = findGroup(params.id);
+    const text = str(body.text, 'Message', { max: 1500 });
+    const now = Date.now();
+    let gm = db.group_members.find((x) => x.groupId === g.id && x.userId === user.id);
+    if (!gm) {
+      gm = { groupId: g.id, userId: user.id, role: 'member', lastReadAt: now, joinedAt: now };
+      db.group_members.push(gm);
+    }
+    const msg = { id: id(), groupId: g.id, senderId: user.id, from: user.id, text, at: now };
+    db.messages.push(msg);
+    g.updatedAt = now;
+    gm.lastReadAt = now;
+    db.save();
+    return { status: 201, body: commMsgView(msg) };
+  });
+
+  route('POST', '/api/community/groups/:id/members', ({ user, params, body }) => {
+    need(user);
+    const g = findGroup(params.id);
+    const targetId = body.userId ? str(body.userId, 'Member') : user.id;
+    const target = userById(targetId);
+    if (!target) throw new HttpError(404, 'Member not found');
+    const existing = db.group_members.find((x) => x.groupId === g.id && x.userId === targetId);
+    if (!existing) {
+      const now = Date.now();
+      db.group_members.push({ groupId: g.id, userId: targetId, role: 'member', lastReadAt: 0, joinedAt: now });
+      db.messages.push({
+        id: id(),
+        groupId: g.id,
+        senderId: null,
+        text: targetId === user.id ? `${user.name} joined the group` : `${user.name} added ${target.name}`,
+        system: true,
+        at: now,
+      });
+      g.updatedAt = now;
+      db.save();
+    }
+    return { status: existing ? 200 : 201, body: groupView(g, user.id, { withMembers: true }) };
+  });
+
+  route('DELETE', '/api/community/groups/:id/members/:userId', ({ user, params }) => {
+    need(user);
+    const g = findGroup(params.id);
+    const targetId = params.userId;
+    const meMem = db.group_members.find((x) => x.groupId === g.id && x.userId === user.id);
+    if (targetId !== user.id && meMem?.role !== 'admin' && user.role !== 'officer') {
+      throw new HttpError(403, 'Only group admins or officers can remove other members');
+    }
+    const idx = db.group_members.findIndex((x) => x.groupId === g.id && x.userId === targetId);
+    if (idx === -1) throw new HttpError(404, 'Member not in group');
+    const target = userById(targetId);
+    db.group_members.splice(idx, 1);
+    const now = Date.now();
+    db.messages.push({
+      id: id(),
+      groupId: g.id,
+      senderId: null,
+      text: targetId === user.id ? `${user.name} left the group` : `${target?.name || 'Member'} was removed`,
+      system: true,
+      at: now,
+    });
+    g.updatedAt = now;
+    db.save();
+    return { body: groupView(g, user.id, { withMembers: true }) };
   });
 
   // ---------- mentorship ----------
@@ -534,12 +869,12 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
   });
 
   route('GET', '/api/mentors/me', ({ user }) => {
-    need(user, 'farmer', 'mentor');
+    need(user, 'user', 'farmer', 'mentor');
     return { body: { ...mentorView(user, null), eligible: isMentorEligible(user), veteranYears: VETERAN_YEARS } };
   });
 
   route('PUT', '/api/mentors/me', ({ user, body }) => {
-    need(user, 'farmer', 'mentor');
+    need(user, 'user', 'farmer', 'mentor');
     const open = Boolean(body.open);
     if (open && !isMentorEligible(user)) throw new HttpError(403, `Mentors need at least ${VETERAN_YEARS} years of farming. Add your experience to your profile first.`);
     user.mentor = {
@@ -554,7 +889,7 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
   });
 
   route('POST', '/api/mentors/:id/request', ({ user, params, body }) => {
-    need(user, 'farmer');
+    need(user, 'user', 'farmer');
     const mentor = userById(params.id);
     if (!mentor || !isMentorEligible(mentor) || !mentor.mentor?.open) throw new HttpError(404, 'This mentor is not taking requests right now');
     if (mentor.id === user.id) throw new HttpError(400, 'You cannot mentor yourself');
@@ -594,7 +929,7 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
   });
 
   route('POST', '/api/seeds', ({ user, body }) => {
-    need(user, 'farmer');
+    need(user, 'user', 'farmer');
     const mode = str(body.mode || 'give', 'Exchange type');
     if (!SEED_MODES.includes(mode)) throw new HttpError(400, 'Choose give away or swap');
     const s = {
@@ -609,7 +944,7 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
   });
 
   route('PATCH', '/api/seeds/:id', ({ user, params, body }) => {
-    need(user, 'farmer');
+    need(user, 'user', 'farmer');
     const s = findSeed(params.id);
     if (s.ownerId !== user.id) throw new HttpError(403, 'You can only change your own listings');
     if (body.status !== undefined) {
@@ -622,7 +957,7 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
   });
 
   route('POST', '/api/seeds/:id/request', ({ user, params, body }) => {
-    need(user, 'farmer');
+    need(user, 'user', 'farmer');
     const s = findSeed(params.id);
     if (s.ownerId === user.id) throw new HttpError(400, 'This is your own listing');
     if (s.status !== 'open') throw new HttpError(409, 'This listing is closed');
@@ -731,7 +1066,7 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
   });
 
   route('POST', '/api/work', ({ user, body }) => {
-    need(user, 'farmer', 'vendor', 'mentor', 'officer');
+    need(user, 'user', 'farmer', 'vendor', 'mentor', 'officer');
     const skillType = str(body.skillType || 'General Farm Labor', 'Skill type');
     if (!WORK_SKILLS.includes(skillType)) throw new HttpError(400, 'Unknown work category');
     const w = {

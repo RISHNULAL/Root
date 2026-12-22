@@ -2,7 +2,7 @@
 // Service worker: app shell works offline; API calls always go to the network,
 // except Knowledge Hub reads, which fall back to the last copy when offline.
 
-const VERSION = 'root-v15';
+const VERSION = 'root-v22';
 const SHELL = ['/', '/index.html', '/styles.css', '/kerala-locations.js', '/community.js', '/app.js', '/manifest.webmanifest', '/root-logo.png'];
 
 self.addEventListener('install', (e) => {

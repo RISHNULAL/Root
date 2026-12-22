@@ -37,6 +37,14 @@ const KERALA_DISTRICT_CENTERS = {
   Kasaragod: [12.4996, 74.9869],
 };
 
+function setDynamicLocations(map) {
+  if (!map || typeof map !== 'object') return;
+  for (const [d, list] of Object.entries(map)) {
+    if (!d || !Array.isArray(list)) continue;
+    KERALA_LOCATIONS[d] = [...list];
+  }
+}
+
 function keralaDistrictNames(extra = []) {
   const names = Object.keys(KERALA_LOCATIONS);
   for (const d of extra || []) {
@@ -153,6 +161,7 @@ function detectKeralaLocation() {
   });
 }
 
+window.setDynamicLocations = setDynamicLocations;
 window.KERALA_LOCATIONS = KERALA_LOCATIONS;
 window.keralaDistrictNames = keralaDistrictNames;
 window.keralaSubDistrictsFor = keralaSubDistrictsFor;

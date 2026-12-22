@@ -5,6 +5,8 @@
 const fs = require('fs');
 const path = require('path');
 const { createApp } = require('../src/app');
+const { DEFAULT_ADMIN_EMAIL, DEFAULT_ADMIN_PASSWORD } = require('../src/store');
+const { ensureAuthUser, isSupabaseSyncEnabled } = require('../src/supabase-admin-sync');
 const { addCommunityDemo, ensureHarvestDemo } = require('./demo-community');
 
 const dataDir = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
@@ -29,6 +31,23 @@ server.listen(0, async () => {
   const officer = await reg({ role: 'officer', name: 'Sreeja K', district: 'Thrissur', subDistrict: 'Chalakudy', place: 'Krishi Bhavan Office', email: 'officer@demo.in', officerCode: 'KRISHI-DEMO' });
   const vendor = await reg({ role: 'vendor', name: 'GreenRoots Agro & Seeds', farmName: 'GreenRoots Seed Hub', district: 'Thrissur', subDistrict: 'Chalakudy', place: 'Market Road', yearsFarming: 10, crops: 'Paddy Seeds, Vegetable Hybrids, Tillers', bio: 'Authorised KAU seed seller and farm equipment rentals.', email: 'vendor@demo.in' });
   await reg({ role: 'developer', name: 'Root Admin', district: 'Ernakulam', subDistrict: 'Kochi', place: 'HQ', email: 'dev@demo.in', developerCode: 'ROOT-DEV' });
+  try {
+    await call('/register', { role: 'admin', name: 'Surya Admin', district: 'Ernakulam', panchayath: 'Kochi', subDistrict: 'Kochi', place: 'HQ', email: DEFAULT_ADMIN_EMAIL, password: DEFAULT_ADMIN_PASSWORD, developerCode: 'ROOT-DEV' });
+  } catch (e) {
+    if (!/already exists/i.test(String(e?.message || ''))) throw e;
+  }
+  if (isSupabaseSyncEnabled()) {
+    const sbRes = await ensureAuthUser({
+      email: DEFAULT_ADMIN_EMAIL,
+      password: DEFAULT_ADMIN_PASSWORD,
+      name: 'Surya Admin',
+      role: 'admin',
+      district: 'Ernakulam',
+      panchayath: 'Kochi',
+    });
+    if (sbRes.ok) console.log(`Supabase Auth + profiles + user_roles synced for ${DEFAULT_ADMIN_EMAIL} (role=admin)`);
+    else console.warn(`Supabase admin sync skipped/warning: ${sbRes.error || 'unavailable'}`);
+  }
 
   const list = (t, p) => call('/products', p, t);
   const banana = await list(ravi, { name: 'Nendran banana', category: 'Fruits', unit: 'kg', price: 62, stock: 120, organic: true, harvestDate: '2026-12-08', description: 'Ripe Nendran bananas, naturally ripened without carbide.' });
@@ -60,6 +79,6 @@ server.listen(0, async () => {
   await ensureHarvestDemo(`http://127.0.0.1:${server.address().port}`);
 
   console.log('Demo data loaded. Accounts (password demo1234):');
-  console.log('  farmer@demo.in   (farmer, Thrissur / Chalakudy)\n  farmer2@demo.in  (farmer, Alappuzha / Kuttanad)\n  buyer@demo.in    (consumer, Ernakulam)\n  vendor@demo.in   (seed & agri vendor, Thrissur)\n  officer@demo.in  (Krishibhavan officer, Thrissur)\n  dev@demo.in      (developer/admin, code ROOT-DEV)\n  mentor@demo.in   (veteran farmer & mentor, Wayanad)\n  expert@demo.in   (agronomy expert, Thrissur)\n  farmer3@demo.in  (veteran farmer, Palakkad)\n  beginner@demo.in (new farmer, Kozhikode)');
+  console.log('  farmer@demo.in   (farmer, Thrissur / Chalakudy)\n  farmer2@demo.in  (farmer, Alappuzha / Kuttanad)\n  buyer@demo.in    (consumer, Ernakulam)\n  vendor@demo.in   (seed & agri vendor, Thrissur)\n  officer@demo.in  (Krishibhavan officer, Thrissur)\n  dev@demo.in      (developer/admin, code ROOT-DEV)\n  ' + DEFAULT_ADMIN_EMAIL + ' (Developer/Admin, password: ' + DEFAULT_ADMIN_PASSWORD + ')\n  mentor@demo.in   (veteran farmer & mentor, Wayanad)\n  expert@demo.in   (agronomy expert, Thrissur)\n  farmer3@demo.in  (veteran farmer, Palakkad)\n  beginner@demo.in (new farmer, Kozhikode)');
   server.close();
 });
