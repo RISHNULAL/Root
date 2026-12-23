@@ -146,4 +146,65 @@ async function insertAuditLog({ actorId = null, action, targetTable = '', target
   }
 }
 
-module.exports = { isSupabaseSyncEnabled: () => cfg().enabled, ensureAuthUser, insertAuditLog };
+async function fetchLiveProfileAndRole(email) {
+  const { url, serviceKey, enabled } = cfg();
+  if (!enabled || !email) return null;
+  const normalizedEmail = String(email).trim().toLowerCase();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3000);
+  try {
+    const pRes = await fetch(`${url}/rest/v1/profiles?email=eq.${encodeURIComponent(normalizedEmail)}&select=id,email,name,avatar_url&limit=1`, {
+      signal: ctrl.signal,
+      headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
+    });
+    if (!pRes.ok) return null;
+    const rows = await pRes.json().catch(() => []);
+    const profile = Array.isArray(rows) ? rows[0] : null;
+    if (!profile?.id) return null;
+    const rRes = await fetch(`${url}/rest/v1/user_roles?user_id=eq.${encodeURIComponent(profile.id)}&select=role`, {
+      signal: ctrl.signal,
+      headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
+    });
+    const rRows = rRes.ok ? await rRes.json().catch(() => []) : [];
+    const roles = Array.isArray(rRows) ? rRows.map((x) => x.role).filter(Boolean) : [];
+    const priority = ['admin', 'officer', 'mentor', 'vendor', 'farmer', 'consumer'];
+    const bestRole = priority.find((r) => roles.includes(r)) || null;
+    return { id: profile.id, email: profile.email, name: profile.name, avatar: profile.avatar_url || '', role: bestRole, roles };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function refreshSupabaseSession(refreshToken) {
+  const { url, serviceKey, enabled } = cfg();
+  const anonKey = String(process.env.SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || '').trim();
+  const apiKey = anonKey || serviceKey;
+  if (!enabled || !apiKey || !refreshToken) return null;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch(`${url}/auth/v1/token?grant_type=refresh_token`, {
+      method: 'POST',
+      signal: ctrl.signal,
+      headers: { apikey: apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: String(refreshToken) }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data?.access_token || !data?.user?.email) return null;
+    return {
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token || refreshToken,
+      email: String(data.user.email).trim().toLowerCase(),
+      supabaseUser: data.user,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+module.exports = { isSupabaseSyncEnabled: () => cfg().enabled, ensureAuthUser, insertAuditLog, fetchLiveProfileAndRole, refreshSupabaseSession };

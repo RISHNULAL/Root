@@ -2,8 +2,8 @@
 // Service worker: app shell works offline; API calls always go to the network,
 // except Knowledge Hub reads, which fall back to the last copy when offline.
 
-const VERSION = 'root-v22';
-const SHELL = ['/', '/index.html', '/styles.css', '/kerala-locations.js', '/community.js', '/app.js', '/manifest.webmanifest', '/root-logo.png'];
+const VERSION = 'root-v26';
+const SHELL = ['/', '/index.html', '/styles.css?v=26', '/kerala-locations.js?v=26', '/community.js?v=26', '/app.js?v=26', '/manifest.webmanifest', '/root-logo.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
@@ -37,12 +37,9 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Static assets: serve from cache, refresh in the background.
-  e.respondWith(caches.match(req).then((hit) => {
-    const net = fetch(req).then((res) => {
-      if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); }
-      return res;
-    }).catch(() => hit);
-    return hit || net;
-  }));
+  // Static assets: network-first for JS/CSS so updates appear immediately; fallback to cache offline.
+  e.respondWith(fetch(req).then((res) => {
+    if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); }
+    return res;
+  }).catch(() => caches.match(req, { ignoreSearch: true })));
 });

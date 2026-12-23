@@ -522,17 +522,24 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
   route('GET', '/api/community/summary', ({ user }) => {
     need(user);
     const mine = db.threads.filter((t) => t.ownerId === user.id || t.requesterId === user.id);
+    const acceptedConvs = new Set(
+      db.conversation_members
+        .filter((cm) => cm.userId === user.id)
+        .map((cm) => cm.conversationId)
+        .filter((cid) => {
+          const otherMem = db.conversation_members.find((m) => m.conversationId === cid && m.userId !== user.id);
+          return otherMem && areConnected(user.id, otherMem.userId);
+        })
+    );
     const dmUnread = db.conversation_members
-      .filter((cm) => cm.userId === user.id)
+      .filter((cm) => cm.userId === user.id && acceptedConvs.has(cm.conversationId))
       .reduce((sum, cm) => sum + db.messages.filter((m) => m.conversationId === cm.conversationId && m.senderId && m.senderId !== user.id && m.at > (cm.lastReadAt || 0)).length, 0);
-    const grpUnread = db.group_members
-      .filter((gm) => gm.userId === user.id)
-      .reduce((sum, gm) => sum + db.messages.filter((m) => m.groupId === gm.groupId && m.senderId && m.senderId !== user.id && m.at > (gm.lastReadAt || 0)).length, 0);
+    const reqPending = db.user_connections.filter((c) => c.targetId === user.id && c.status === 'pending').length;
     const threadUnread = mine.reduce((n, t) => n + unreadIn(t, user.id), 0);
     return { body: {
-      unread: threadUnread + dmUnread + grpUnread,
-      pending: mine.filter((t) => t.ownerId === user.id && t.status === 'pending').length,
-      attention: mine.filter((t) => unreadIn(t, user.id) > 0 || (t.ownerId === user.id && t.status === 'pending')).length + (dmUnread > 0 ? 1 : 0) + (grpUnread > 0 ? 1 : 0),
+      unread: threadUnread + dmUnread,
+      pending: mine.filter((t) => t.ownerId === user.id && t.status === 'pending').length + reqPending,
+      attention: mine.filter((t) => unreadIn(t, user.id) > 0 || (t.ownerId === user.id && t.status === 'pending')).length + (dmUnread > 0 ? 1 : 0) + reqPending,
     } };
   });
 
@@ -614,11 +621,54 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
     return out;
   };
 
-  const findConv = (cid, user) => {
+  const findConnectionBetween = (aId, bId) => db.user_connections.find(
+    (c) => (c.requesterId === aId && c.targetId === bId) || (c.requesterId === bId && c.targetId === aId)
+  );
+  const areConnected = (aId, bId) => {
+    const c = findConnectionBetween(aId, bId);
+    return Boolean(c && c.status === 'accepted');
+  };
+  const connectionStateFor = (viewerId, otherId) => {
+    if (!viewerId || !otherId || viewerId === otherId) return { status: 'none', connectionId: null };
+    const c = findConnectionBetween(viewerId, otherId);
+    if (!c || c.status === 'declined') return { status: 'none', connectionId: null };
+    if (c.status === 'accepted') return { status: 'accepted', connectionId: c.id };
+    return { status: c.requesterId === viewerId ? 'pending_sent' : 'pending_received', connectionId: c.id };
+  };
+  const pushCommNotif = (userId, title, body, refId = '') => {
+    if (!userId) return;
+    db.notifications.unshift({ id: id(), userId, title, body, refId, read: false, createdAt: Date.now() });
+    if (db.notifications.length > 500) db.notifications.length = 500;
+  };
+  const ensureDirectConversation = (aId, bId) => {
+    const myConvs = db.conversation_members.filter((x) => x.userId === aId).map((x) => x.conversationId);
+    const existing = db.conversations.find((c) =>
+      myConvs.includes(c.id) &&
+      db.conversation_members.some((m) => m.conversationId === c.id && m.userId === bId)
+    );
+    if (existing) return existing;
+    const now = Date.now();
+    const conv = { id: id(), type: 'direct', createdAt: now, updatedAt: now };
+    db.conversations.push(conv);
+    db.conversation_members.push(
+      { conversationId: conv.id, userId: aId, lastReadAt: now, joinedAt: now },
+      { conversationId: conv.id, userId: bId, lastReadAt: 0, joinedAt: now },
+    );
+    return conv;
+  };
+
+  const findConv = (cid, user, { requireAccepted = true } = {}) => {
     const c = db.conversations.find((x) => x.id === cid);
     if (!c) throw new HttpError(404, 'Conversation not found');
-    const isMem = db.conversation_members.some((x) => x.conversationId === cid && x.userId === user.id);
+    const mems = db.conversation_members.filter((x) => x.conversationId === cid);
+    const isMem = mems.some((x) => x.userId === user.id);
     if (!isMem) throw new HttpError(403, 'You are not a member of this conversation');
+    if (requireAccepted) {
+      const otherMem = mems.find((x) => x.userId !== user.id);
+      if (otherMem && !areConnected(user.id, otherMem.userId)) {
+        throw new HttpError(403, 'Connection must be accepted before exchanging messages');
+      }
+    }
     return c;
   };
 
@@ -631,26 +681,108 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
   route('GET', '/api/community/farmers', ({ user, query }) => {
     const q = query.get('q') || '';
     const district = query.get('district') || '';
-    const subDistrict = query.get('subDistrict') || '';
+    const subDistrict = query.get('panchayath') || query.get('subDistrict') || '';
     const role = query.get('role') || '';
-    const includeAll = query.get('includeAll') === '1';
     const viewerDist = fold(user?.district || '');
     const list_ = db.users
-      .filter((u) => (includeAll ? true : ['farmer', 'mentor', 'officer', 'vendor'].includes(u.role)))
+      .filter((u) => !(u.suspended || u.account_status === 'suspended'))
       .filter((u) => (!user || u.id !== user.id))
       .filter((u) => (!role || u.role === role))
       .filter((u) => (!district || fold(u.district) === fold(district)))
-      .filter((u) => (!subDistrict || fold(u.subDistrict || '') === fold(subDistrict)))
-      .filter((u) => matches(q, u.name, u.farmName || '', u.district, u.subDistrict || '', u.place || '', u.crops || [], u.bio || ''))
+      .filter((u) => (!subDistrict || fold(u.panchayath || u.subDistrict || '') === fold(subDistrict)))
+      .filter((u) => matches(q, u.name, u.farmName || '', u.district, u.panchayath || u.subDistrict || '', u.place || '', u.crops || [], u.bio || ''))
       .sort((a, b) => {
         const aLocal = viewerDist && fold(a.district) === viewerDist ? 1 : 0;
         const bLocal = viewerDist && fold(b.district) === viewerDist ? 1 : 0;
         if (bLocal !== aLocal) return bLocal - aLocal;
-        const roleRank = (r) => (r === 'mentor' ? 3 : r === 'officer' ? 2 : r === 'farmer' ? 1 : 0);
-        return (roleRank(b.role) - roleRank(a.role)) || ((b.yearsFarming || 0) - (a.yearsFarming || 0));
+        const rank = (u) => (u.is_mentor || u.role === 'mentor' ? 3 : u.role === 'officer' ? 2 : u.role === 'admin' ? 0 : 1);
+        return (rank(b) - rank(a)) || ((b.yearsFarming || 0) - (a.yearsFarming || 0));
       })
-      .map((u) => ({ ...card(u), bio: u.bio || '' }));
+      .map((u) => {
+        const conn = connectionStateFor(user?.id, u.id);
+        return {
+          ...card(u),
+          bio: u.bio || '',
+          connectionStatus: conn.status,
+          connectionId: conn.connectionId,
+        };
+      });
     return { body: list_ };
+  });
+
+  route('POST', '/api/community/follow', ({ user, body }) => {
+    need(user);
+    const targetId = str(body.targetUserId || body.userId, 'Target user');
+    if (targetId === user.id) throw new HttpError(400, 'You cannot follow yourself');
+    const target = userById(targetId);
+    if (!target || target.suspended || target.account_status === 'suspended') throw new HttpError(404, 'Farmer not found');
+    const existing = findConnectionBetween(user.id, targetId);
+    const now = Date.now();
+    if (existing) {
+      if (existing.status === 'accepted') {
+        const conv = ensureDirectConversation(user.id, targetId);
+        db.save();
+        return { status: 200, body: { status: 'accepted', connection: existing, conversation: convView(conv, user.id) } };
+      }
+      if (existing.status === 'pending') {
+        if (existing.requesterId === targetId) {
+          // Mutual follow -> accept immediately and unlock chat.
+          existing.status = 'accepted';
+          existing.updatedAt = now;
+          const conv = ensureDirectConversation(user.id, targetId);
+          pushCommNotif(targetId, 'Connection accepted', `${user.name} accepted your connection request. You can chat now!`, conv.id);
+          db.save();
+          return { status: 200, body: { status: 'accepted', connection: existing, conversation: convView(conv, user.id) } };
+        }
+        return { status: 200, body: { status: 'pending_sent', connection: existing } };
+      }
+      // Previously declined — allow a fresh request.
+      existing.requesterId = user.id;
+      existing.targetId = targetId;
+      existing.status = 'pending';
+      existing.updatedAt = now;
+      pushCommNotif(targetId, 'New follow request', `${user.name} wants to connect and chat with you on root.`, existing.id);
+      db.save();
+      return { status: 201, body: { status: 'pending_sent', connection: existing } };
+    }
+    const conn = { id: id(), requesterId: user.id, targetId, status: 'pending', createdAt: now, updatedAt: now };
+    db.user_connections.push(conn);
+    pushCommNotif(targetId, 'New follow request', `${user.name} wants to connect and chat with you on root.`, conn.id);
+    db.save();
+    return { status: 201, body: { status: 'pending_sent', connection: conn } };
+  });
+
+  route('GET', '/api/community/requests', ({ user }) => {
+    need(user);
+    const incoming = db.user_connections
+      .filter((c) => c.targetId === user.id && c.status === 'pending')
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+      .map((c) => ({ ...c, user: card(userById(c.requesterId)) }));
+    const outgoing = db.user_connections
+      .filter((c) => c.requesterId === user.id && c.status === 'pending')
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+      .map((c) => ({ ...c, user: card(userById(c.targetId)) }));
+    return { body: { incoming, outgoing, incomingCount: incoming.length } };
+  });
+
+  route('POST', '/api/community/requests/:id/respond', ({ user, params, body }) => {
+    need(user);
+    const action = str(body.action, 'Action').toLowerCase();
+    if (!['accept', 'decline'].includes(action)) throw new HttpError(400, 'Action must be accept or decline');
+    const conn = db.user_connections.find((c) => c.id === params.id);
+    if (!conn) throw new HttpError(404, 'Request not found');
+    if (conn.targetId !== user.id) throw new HttpError(403, 'Only the recipient can respond to this request');
+    if (conn.status !== 'pending') throw new HttpError(409, `Request is already ${conn.status}`);
+    conn.status = action === 'accept' ? 'accepted' : 'declined';
+    conn.updatedAt = Date.now();
+    let conversation = null;
+    if (action === 'accept') {
+      const conv = ensureDirectConversation(user.id, conn.requesterId);
+      conversation = convView(conv, user.id);
+      pushCommNotif(conn.requesterId, 'Connection accepted', `${user.name} accepted your connection request. Start chatting in Community!`, conv.id);
+    }
+    db.save();
+    return { body: { ok: true, connection: conn, conversation } };
   });
 
   route('GET', '/api/community/conversations', ({ user, query }) => {
@@ -659,8 +791,12 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
     const mineIds = new Set(db.conversation_members.filter((x) => x.userId === user.id).map((x) => x.conversationId));
     const list_ = db.conversations
       .filter((c) => mineIds.has(c.id))
+      .filter((c) => {
+        const otherMem = db.conversation_members.find((m) => m.conversationId === c.id && m.userId !== user.id);
+        return otherMem && areConnected(user.id, otherMem.userId);
+      })
       .map((c) => convView(c, user.id))
-      .filter((c) => matches(q, c.other.name, c.other.district, c.other.subDistrict, c.other.crops || [], c.lastMessage?.text || ''))
+      .filter((c) => matches(q, c.other.name, c.other.district, c.other.panchayath || c.other.subDistrict || '', c.other.crops || [], c.lastMessage?.text || ''))
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     return { body: list_ };
   });
@@ -671,21 +807,12 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
     if (otherId === user.id) throw new HttpError(400, 'Cannot start a chat with yourself');
     const other = userById(otherId);
     if (!other) throw new HttpError(404, 'Member not found');
-    const myConvs = db.conversation_members.filter((x) => x.userId === user.id).map((x) => x.conversationId);
-    const existing = db.conversations.find((c) =>
-      myConvs.includes(c.id) &&
-      db.conversation_members.some((m) => m.conversationId === c.id && m.userId === otherId)
-    );
-    if (existing) return { status: 200, body: convView(existing, user.id) };
-    const now = Date.now();
-    const conv = { id: id(), type: 'direct', createdAt: now, updatedAt: now };
-    db.conversations.push(conv);
-    db.conversation_members.push(
-      { conversationId: conv.id, userId: user.id, lastReadAt: now, joinedAt: now },
-      { conversationId: conv.id, userId: otherId, lastReadAt: 0, joinedAt: now },
-    );
+    if (!areConnected(user.id, otherId)) {
+      throw new HttpError(403, 'Follow this farmer first — chat unlocks once they accept your request.');
+    }
+    const conv = ensureDirectConversation(user.id, otherId);
     db.save();
-    return { status: 201, body: convView(conv, user.id) };
+    return { status: 200, body: convView(conv, user.id) };
   });
 
   route('GET', '/api/community/conversations/:id/messages', ({ user, params, query }) => {

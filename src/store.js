@@ -77,9 +77,11 @@ const EMPTY = {
   posts: [], uploads: [], threads: [], messages: [], seeds: [],
   bookmarks: {}, topics: [], workers: [],
   conversations: [], conversation_members: [], groups: [], group_members: [],
+  user_connections: [],
   order_items: [], order_status_history: [], payments: [], notifications: [],
   local_bodies: [],
   audit_logs: [],
+  sessions: [],
   videos: [],
   interactions: {},
   follows: {},
@@ -124,6 +126,7 @@ class Store {
   get conversation_members() { return (Array.isArray(this.data.conversation_members) ? this.data.conversation_members : (this.data.conversation_members = [])); }
   get groups() { return (Array.isArray(this.data.groups) ? this.data.groups : (this.data.groups = [])); }
   get group_members() { return (Array.isArray(this.data.group_members) ? this.data.group_members : (this.data.group_members = [])); }
+  get user_connections() { return (Array.isArray(this.data.user_connections) ? this.data.user_connections : (this.data.user_connections = [])); }
   get order_items() { return (Array.isArray(this.data.order_items) ? this.data.order_items : (this.data.order_items = [])); }
   get order_status_history() { return (Array.isArray(this.data.order_status_history) ? this.data.order_status_history : (this.data.order_status_history = [])); }
   get payments() { return (Array.isArray(this.data.payments) ? this.data.payments : (this.data.payments = [])); }
@@ -136,6 +139,9 @@ class Store {
   }
   get audit_logs() {
     return (Array.isArray(this.data.audit_logs) ? this.data.audit_logs : (this.data.audit_logs = []));
+  }
+  get sessions() {
+    return (Array.isArray(this.data.sessions) ? this.data.sessions : (this.data.sessions = []));
   }
   get videos() {
     if (!Array.isArray(this.data.videos) || !this.data.videos.length) {

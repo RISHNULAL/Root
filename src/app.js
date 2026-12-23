@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const { Blockchain, createWallet, signTransaction, sha256 } = require('./blockchain');
 const { createRazorpay } = require('./razorpay');
 const { Store, DEFAULT_ADMIN_EMAIL, DEFAULT_ADMIN_PASSWORD } = require('./store');
-const { ensureAuthUser, insertAuditLog } = require('./supabase-admin-sync');
+const { ensureAuthUser, insertAuditLog, fetchLiveProfileAndRole, refreshSupabaseSession } = require('./supabase-admin-sync');
 const knowledge = require('./knowledge');
 const { registerCommunity, matches, parseYouTubeId, VETERAN_YEARS } = require('./community');
 const { registerVideos, INTEREST_FIELDS } = require('./videos');
@@ -56,16 +56,121 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   };
   const sign = (s) => crypto.createHmac('sha256', key).update(s).digest('base64url');
-  const issueToken = (uid) => {
-    const body = `${uid}.${Date.now() + 7 * 864e5}`;
-    return `${body}.${sign(body)}`;
+  const ACCESS_TTL = 7 * 864e5;
+  const REFRESH_TTL = 30 * 864e5;
+  const tokenHash = (t) => sha256(String(t || ''));
+  const pruneSessions = () => {
+    const now = Date.now();
+    if (!Array.isArray(db.data.sessions)) db.data.sessions = [];
+    db.data.sessions = db.data.sessions.filter((s) => s && s.refreshExpiresAt > now).slice(-120);
   };
+  const issueSession = (uid) => {
+    const now = Date.now();
+    const accessExp = now + ACCESS_TTL;
+    const refreshExp = now + REFRESH_TTL;
+    const aBody = `${uid}.${accessExp}`;
+    const rBody = `r.${uid}.${refreshExp}`;
+    const accessToken = `${aBody}.${sign(aBody)}`;
+    const refreshToken = `${rBody}.${sign(rBody)}`;
+    pruneSessions();
+    db.sessions.push({
+      userId: uid,
+      accessHash: tokenHash(accessToken),
+      refreshHash: tokenHash(refreshToken),
+      createdAt: now,
+      expiresAt: accessExp,
+      refreshExpiresAt: refreshExp,
+    });
+    db.save();
+    return { accessToken, refreshToken };
+  };
+  const issueToken = (uid) => issueSession(uid).accessToken;
   const userFromToken = (token) => {
     if (!token) return null;
-    const [uid, exp, sig] = token.split('.');
-    if (!sig || sign(`${uid}.${exp}`) !== sig || Number(exp) < Date.now()) return null;
+    const now = Date.now();
+    // 1. Check persisted sessions in data/db.json (survives restarts even if APP_SECRET changes).
+    const h = tokenHash(token);
+    const saved = db.sessions.find((s) => s.accessHash === h && s.expiresAt > now);
+    if (saved) {
+      const u = db.users.find((x) => x.id === saved.userId) || null;
+      if (u && (u.suspended || u.account_status === 'suspended')) return null;
+      return u;
+    }
+    // 2. Fallback to HMAC verification for legacy/stateless tokens.
+    const parts = String(token).split('.');
+    if (parts.length !== 3) return null;
+    const [uid, exp, sig] = parts;
+    if (!sig || sign(`${uid}.${exp}`) !== sig || Number(exp) < now) return null;
     const u = db.users.find((x) => x.id === uid) || null;
     if (u && (u.suspended || u.account_status === 'suspended')) return null;
+    return u;
+  };
+  const userFromRefreshToken = (token) => {
+    if (!token) return null;
+    const now = Date.now();
+    // 1. Check persisted sessions in data/db.json.
+    const h = tokenHash(token);
+    const saved = db.sessions.find((s) => s.refreshHash === h && s.refreshExpiresAt > now);
+    if (saved) {
+      const u = db.users.find((x) => x.id === saved.userId) || null;
+      if (u && (u.suspended || u.account_status === 'suspended')) return null;
+      return u;
+    }
+    // 2. Fallback to HMAC verification.
+    const parts = String(token).split('.');
+    if (parts.length !== 4 || parts[0] !== 'r') return null;
+    const [, uid, exp, sig] = parts;
+    if (!sig || sign(`r.${uid}.${exp}`) !== sig || Number(exp) < now) return null;
+    const u = db.users.find((x) => x.id === uid) || null;
+    if (u && (u.suspended || u.account_status === 'suspended')) return null;
+    return u;
+  };
+  const resolveSession = async ({ accessToken, refreshToken }) => {
+    const rawAccess = String(accessToken || '').trim();
+    const rawRefresh = String(refreshToken || '').trim();
+    let user = userFromToken(rawAccess);
+    if (user) {
+      await syncUserFromSupabase(user);
+      // Ensure legacy valid token also has a persisted refreshToken returned.
+      const saved = db.sessions.find((s) => s.accessHash === tokenHash(rawAccess));
+      if (!saved || !rawRefresh) {
+        const next = issueSession(user.id);
+        return { user, accessToken: next.accessToken, refreshToken: next.refreshToken, refreshed: true };
+      }
+      return { user, accessToken: rawAccess, refreshToken: rawRefresh, refreshed: false };
+    }
+    if (rawRefresh) {
+      user = userFromRefreshToken(rawRefresh);
+      if (user) {
+        await syncUserFromSupabase(user);
+        const next = issueSession(user.id);
+        return { user, accessToken: next.accessToken, refreshToken: next.refreshToken, refreshed: true };
+      }
+      // Try Supabase Auth refresh_token grant when configured.
+      const sbRefreshed = await refreshSupabaseSession(rawRefresh);
+      if (sbRefreshed?.email) {
+        const local = db.users.find((u) => String(u.email || '').toLowerCase() === sbRefreshed.email);
+        if (local && !(local.suspended || local.account_status === 'suspended')) {
+          await syncUserFromSupabase(local);
+          const next = issueSession(local.id);
+          return { user: local, accessToken: next.accessToken, refreshToken: next.refreshToken, refreshed: true, supabaseRefreshed: true };
+        }
+      }
+    }
+    return null;
+  };
+  const syncUserFromSupabase = async (u) => {
+    if (!u?.email) return u;
+    const live = await fetchLiveProfileAndRole(u.email);
+    if (!live) return u;
+    let changed = false;
+    if (live.id && !u.supabaseId) { u.supabaseId = live.id; changed = true; }
+    if (live.avatar && live.avatar !== u.avatar) { u.avatar = live.avatar; changed = true; }
+    if (live.name && !u.name) { u.name = live.name; changed = true; }
+    if (live.role === 'admin' && u.role !== 'admin') { u.role = 'admin'; changed = true; }
+    else if (live.role === 'officer' && u.role !== 'admin' && u.role !== 'officer') { u.role = 'officer'; changed = true; }
+    else if (live.role === 'mentor' && !u.is_mentor) { u.is_mentor = true; changed = true; }
+    if (changed) db.save();
     return u;
   };
   const wallet = (u) => ({ address: u.address, publicKey: u.publicKey, privateKey: u.privateKey });
@@ -74,8 +179,8 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     const is_mentor = Boolean(u.is_mentor || u.role === 'mentor' || (u.role === 'farmer' && Number(u.yearsFarming) >= VETERAN_YEARS));
     const suspended = Boolean(u.suspended || u.account_status === 'suspended');
     return {
-      id: u.id, name: u.name, email: u.email, role: u.role, tier: tierOf(u.role), district: u.district,
-      subDistrict: panchayath, panchayath, place: u.place || '',
+      id: u.id, userId: u.id, name: u.name, email: u.email, role: u.role, tier: tierOf(u.role), district: u.district,
+      subDistrict: panchayath, panchayath, place: u.place || '', avatar: u.avatar || u.avatarUrl || '',
       farmName: u.farmName || '', address: u.address, balance: chain.balanceOf(u.address),
       yearsFarming: u.yearsFarming ?? null, crops: u.crops || [], interests: u.interests || [], bio: u.bio || '',
       veteran: u.role === 'farmer' && Number(u.yearsFarming) >= VETERAN_YEARS,
@@ -225,10 +330,11 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     if (['consumer', 'user'].includes(role) && !razorpay) {
       chain.commit([signTransaction({ type: 'FAUCET', data: { to: user.address, amount: STARTER_CREDIT, reason: 'Welcome credit' } })]);
     }
-    return { status: 201, body: { token: issueToken(user.id), user: publicUser(user) } };
+    const { accessToken, refreshToken } = issueSession(user.id);
+    return { status: 201, body: { token: accessToken, accessToken, refreshToken, user: publicUser(user) } };
   });
 
-  route('POST', '/api/login', ({ body }) => {
+  const loginHandler = ({ body }) => {
     const email = str(body.email, 'Email').toLowerCase();
     const user = db.users.find((u) => u.email === email);
     if (!user || !checkPassword(String(body.password || ''), user.password)) throw new HttpError(401, 'Wrong email or password');
@@ -239,10 +345,94 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     if (d && (!user.district || body.updateLocation)) { user.district = d; changed = true; }
     if (sd && (!user.subDistrict || body.updateLocation)) { user.subDistrict = sd; changed = true; }
     if (changed) db.save();
-    return { body: { token: issueToken(user.id), user: publicUser(user) } };
-  });
+    const { accessToken, refreshToken } = issueSession(user.id);
+    return { body: { token: accessToken, accessToken, refreshToken, user: publicUser(user) } };
+  };
+  route('POST', '/api/login', loginHandler);
+  route('POST', '/api/auth/login', loginHandler);
 
   route('GET', '/api/me', ({ user }) => { need(user); return { body: publicUser(user) }; });
+
+  route('GET', '/api/auth/me', async ({ user }) => {
+    need(user);
+    await syncUserFromSupabase(user);
+    return { body: publicUser(user) };
+  });
+
+  route('POST', '/api/auth/switch', async ({ body }) => {
+    const resolved = await resolveSession({
+      accessToken: body.accessToken || body.token || '',
+      refreshToken: body.refreshToken || '',
+    });
+    if (!resolved) {
+      const checkEmail = String(body.email || '').trim().toLowerCase();
+      const byEmail = checkEmail ? db.users.find((u) => u.email === checkEmail) : null;
+      if (byEmail && (byEmail.suspended || byEmail.account_status === 'suspended')) {
+        return { status: 403, body: { ok: false, suspended: true, error: 'Your account has been suspended. Please contact an administrator.' } };
+      }
+      return { status: 401, body: { ok: false, expired: true, error: 'Session expired — please sign in again.' } };
+    }
+    return {
+      body: {
+        ok: true,
+        refreshed: resolved.refreshed,
+        token: resolved.accessToken,
+        accessToken: resolved.accessToken,
+        refreshToken: resolved.refreshToken,
+        user: publicUser(resolved.user),
+      },
+    };
+  });
+
+  route('POST', '/api/auth/sync-accounts', async ({ body }) => {
+    const incoming = Array.isArray(body.accounts) ? body.accounts.slice(0, 15) : [];
+    const results = [];
+    for (const acc of incoming) {
+      const resolved = await resolveSession({
+        accessToken: acc?.accessToken || acc?.token || '',
+        refreshToken: acc?.refreshToken || '',
+      });
+      if (!resolved) {
+        const emailKey = String(acc?.email || '').trim().toLowerCase();
+        const found = emailKey ? db.users.find((x) => x.email === emailKey) : null;
+        results.push({
+          userId: acc?.userId || acc?.id || found?.id || '',
+          email: emailKey,
+          accessToken: String(acc?.accessToken || acc?.token || ''),
+          refreshToken: String(acc?.refreshToken || ''),
+          name: found?.name || acc?.name || emailKey.split('@')[0],
+          role: found?.role || acc?.role || 'user',
+          avatar: found?.avatar || acc?.avatar || '',
+          district: found?.district || acc?.district || '',
+          panchayath: found?.panchayath || found?.subDistrict || acc?.panchayath || '',
+          is_mentor: Boolean(found?.is_mentor || acc?.is_mentor),
+          mentor_scope: found?.mentor_scope || acc?.mentor_scope || null,
+          mentor_specialty: found?.mentor_specialty || acc?.mentor_specialty || '',
+          expired: true,
+          suspended: Boolean(found && (found.suspended || found.account_status === 'suspended')),
+        });
+        continue;
+      }
+      const pu = publicUser(resolved.user);
+      results.push({
+        userId: pu.id,
+        email: pu.email,
+        accessToken: resolved.accessToken,
+        refreshToken: resolved.refreshToken,
+        name: pu.name,
+        role: pu.role,
+        avatar: pu.avatar || '',
+        district: pu.district || '',
+        panchayath: pu.panchayath || pu.subDistrict || '',
+        is_mentor: pu.is_mentor,
+        mentor_scope: pu.mentor_scope,
+        mentor_specialty: pu.mentor_specialty,
+        expired: false,
+        suspended: false,
+      });
+    }
+    return { body: { accounts: results } };
+  });
 
   route('GET', '/api/health', () => ({ body: { ok: true, blocks: chain.chain.length } }));
 

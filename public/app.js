@@ -159,7 +159,9 @@ async function api(path, { method = 'GET', body } = {}) {
     throw new Error(navigator.onLine ? 'Could not reach the server' : 'You are offline');
   }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && state.token && path !== '/login') logout(false);
+  if (res.status === 401 && state.token && !['/login', '/auth/login', '/auth/switch', '/auth/sync-accounts'].includes(path)) {
+    logout(false, { forget: false });
+  }
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
@@ -348,12 +350,114 @@ function loadScript(src) {
   });
 }
 
+// ---------------- multi-account saved sessions (localStorage) ----------------
+const SAVED_ACCOUNTS_KEY = 'root_saved_accounts';
+
+function getSavedAccounts() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_KEY) || '[]');
+    if (!Array.isArray(raw)) return [];
+    // Normalize both new { userId, accessToken, refreshToken } and legacy { id, token } entries.
+    return raw
+      .filter((a) => a && typeof a === 'object' && a.email && (a.accessToken || a.token))
+      .map((a) => ({
+        userId: a.userId || a.id || '',
+        email: String(a.email || '').trim().toLowerCase(),
+        accessToken: a.accessToken || a.token || '',
+        refreshToken: a.refreshToken || '',
+        name: a.name || String(a.email || '').split('@')[0],
+        role: a.role || 'user',
+        avatar: a.avatar || a.avatarUrl || '',
+        district: a.district || '',
+        panchayath: a.panchayath || a.subDistrict || '',
+        is_mentor: Boolean(a.is_mentor),
+        mentor_scope: a.mentor_scope || null,
+        mentor_specialty: a.mentor_specialty || '',
+        expired: Boolean(a.expired),
+        lastUsedAt: Number(a.lastUsedAt) || Date.now(),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function saveSavedAccounts(list) {
+  try {
+    const clean = (Array.isArray(list) ? list : []).map((a) => ({
+      userId: a.userId || a.id || '',
+      email: String(a.email || '').trim().toLowerCase(),
+      accessToken: a.accessToken || a.token || '',
+      refreshToken: a.refreshToken || '',
+      name: a.name || String(a.email || '').split('@')[0],
+      role: a.role || 'user',
+      avatar: a.avatar || a.avatarUrl || '',
+      district: a.district || '',
+      panchayath: a.panchayath || a.subDistrict || '',
+      is_mentor: Boolean(a.is_mentor),
+      mentor_scope: a.mentor_scope || null,
+      mentor_specialty: a.mentor_specialty || '',
+      expired: Boolean(a.expired),
+      lastUsedAt: Number(a.lastUsedAt) || Date.now(),
+    })).filter((a) => a.email && (a.accessToken || a.refreshToken));
+    localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(clean));
+  } catch { /* storage unavailable */ }
+}
+
+function upsertSavedAccount(user, accessToken, refreshToken = '') {
+  if (!user?.email || !accessToken) return;
+  const emailKey = String(user.email).trim().toLowerCase();
+  const prev = getSavedAccounts().find((a) => a.email.toLowerCase() === emailKey || (user.id && a.userId === user.id));
+  const list = getSavedAccounts().filter((a) => a.email.toLowerCase() !== emailKey && (!(user.id || user.userId) || a.userId !== (user.id || user.userId)));
+  list.unshift({
+    userId: user.id || user.userId || prev?.userId || '',
+    email: emailKey,
+    accessToken,
+    refreshToken: refreshToken || prev?.refreshToken || '',
+    name: user.name || prev?.name || emailKey.split('@')[0],
+    role: user.role || prev?.role || 'user',
+    avatar: user.avatar || user.avatarUrl || prev?.avatar || '',
+    district: user.district || prev?.district || '',
+    panchayath: user.panchayath || user.subDistrict || prev?.panchayath || '',
+    is_mentor: Boolean(user.is_mentor),
+    mentor_scope: user.mentor_scope || null,
+    mentor_specialty: user.mentor_specialty || '',
+    expired: false,
+    lastUsedAt: Date.now(),
+  });
+  saveSavedAccounts(list.slice(0, 12));
+}
+
+function removeSavedAccount(idOrEmail) {
+  const key = String(idOrEmail || '').trim().toLowerCase();
+  if (!key) return;
+  saveSavedAccounts(getSavedAccounts().filter((a) => a.email.toLowerCase() !== key && String(a.userId || '').toLowerCase() !== key));
+}
+
+function isSameAccount(a, b) {
+  if (!a || !b) return false;
+  const aid = a.userId || a.id;
+  const bid = b.userId || b.id;
+  if (aid && bid && aid === bid) return true;
+  return Boolean(a.email && b.email && a.email.toLowerCase() === b.email.toLowerCase());
+}
+
+function roleShortBadge(acc) {
+  if (!acc) return '';
+  if (acc.role === 'admin' || acc.role === 'developer') return '<span class="tag badge-official acct-badge">Admin</span>';
+  if (acc.role === 'officer') return '<span class="tag badge-official acct-badge">Officer</span>';
+  if (acc.is_mentor || acc.role === 'mentor') return '<span class="tag badge-expert acct-badge">Mentor</span>';
+  return '<span class="tag grey acct-badge">Member</span>';
+}
+
 async function refreshUser() {
   if (!state.token) { state.user = null; return; }
   try {
-    state.user = await api('/me');
+    state.user = await api('/auth/me');
     const store = localStorage.getItem('token') ? localStorage : sessionStorage;
     store.setItem('user', JSON.stringify(state.user));
+    if (localStorage.getItem('token') === state.token) {
+      upsertSavedAccount(state.user, state.token, localStorage.getItem('refreshToken') || '');
+    }
     state.unread = ['user', 'farmer', 'mentor', 'vendor'].includes(state.user.role) ? (await api('/notices')).unread : 0;
     await refreshCommunity();
   } catch {
@@ -366,14 +470,24 @@ async function refreshCommunity() {
   try { state.community = await api('/community/summary'); } catch { /* keep last */ }
 }
 
-function logout(redirect = true) {
+async function logout(redirect = true, { forget = true, autoSwitch = false } = {}) {
+  const cur = state.user;
+  if (forget && cur) removeSavedAccount(cur.email || cur.id);
+  const nextAcc = autoSwitch ? getSavedAccounts().find((a) => !a.expired) || getSavedAccounts()[0] : null;
+  if (nextAcc) {
+    const ok = await switchToSavedAccount(nextAcc, { silentOnFail: true });
+    if (ok) return;
+  }
   localStorage.removeItem('token');
+  localStorage.removeItem('refreshToken');
   localStorage.removeItem('user');
   sessionStorage.removeItem('token');
   sessionStorage.removeItem('user');
   state.token = null; state.user = null; state.unread = 0;
+  state.community = { unread: 0, pending: 0, attention: 0 };
   if (redirect) location.hash = '#/feeds';
   renderChrome();
+  renderRightRail((location.hash.replace(/^#\/?/, '').split('/')[0] || 'feeds') === 'feeds');
 }
 
 // ---------------- chrome (sidebar on desktop + topbar & bottom tabs on mobile) ----------------
@@ -415,16 +529,201 @@ function desktopNavItems() {
 const isAdminUser = (u = state.user) => Boolean(u && u.role === 'admin');
 const isOfficerUser = (u = state.user) => Boolean(u && u.role === 'officer');
 
-function openSwitchRoleModal() {
-  openModal(`<h2>Sign in / Create Account</h2>
-    <div class="seg compose-mode-tabs" id="am-tabs" role="tablist">
-      <button type="button" data-am="login" class="active">Sign In</button>
-      <button type="button" data-am="register">Create Account</button>
-    </div>
-    <div id="am-err" class="cm-err section" role="alert" hidden></div>
+function savedAvatarHtml(acc) {
+  if (acc.avatar && /^(\/|https?:\/\/)/i.test(acc.avatar)) {
+    return `<span class="avatar acct-av"><img src="${esc(acc.avatar)}" alt="${esc(acc.name)}"></span>`;
+  }
+  return `<span class="avatar acct-av" aria-hidden="true"${ml(acc.name)}>${esc(initial(acc.name || acc.email))}</span>`;
+}
 
-    <form class="form section" id="am-login" novalidate>
-      <div><label for="am-email">Email</label><input id="am-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com"></div>
+async function switchToSavedAccount(acc, { setErr, setBusy, silentOnFail = false } = {}) {
+  setBusy?.(true);
+  setErr?.('');
+  try {
+    const res = await fetch('/api/auth/switch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        accessToken: acc.accessToken || acc.token,
+        refreshToken: acc.refreshToken || '',
+        email: acc.email,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      setBusy?.(false);
+      // Only mark expired when the backend explicitly rejects both access and refresh tokens (401/403).
+      if (res.status === 401 || res.status === 403) {
+        saveSavedAccounts(getSavedAccounts().map((a) => (
+          a.email.toLowerCase() === acc.email.toLowerCase() ? { ...a, expired: true } : a
+        )));
+        if (!silentOnFail) {
+          // Keep the currently active account signed in; open Add account pre-filled with the failed account.
+          openAuthModal({
+            fromSwitcher: true,
+            prefillEmail: acc.email,
+            notice: res.status === 403
+              ? (data.error || `Access suspended for ${acc.email}.`)
+              : `Session expired for ${acc.email}. Please sign in again.`,
+          });
+        }
+        return false;
+      }
+      setErr?.(data.error || 'Could not switch accounts right now. Your current account stays signed in.');
+      return false;
+    }
+    const nextAccess = data.accessToken || data.token || acc.accessToken;
+    const nextRefresh = data.refreshToken || acc.refreshToken || '';
+    state.token = nextAccess;
+    state.user = data.user;
+    localStorage.setItem('token', nextAccess);
+    if (nextRefresh) localStorage.setItem('refreshToken', nextRefresh);
+    localStorage.setItem('user', JSON.stringify(data.user));
+    sessionStorage.removeItem('token');
+    sessionStorage.removeItem('user');
+    upsertSavedAccount(data.user, nextAccess, nextRefresh);
+    await refreshUser();
+    try { state.meta = await api('/meta'); } catch {}
+    closeModal();
+    renderChrome();
+    route();
+    toast(`Switched to ${data.user.name}`);
+    return true;
+  } catch {
+    setBusy?.(false);
+    setErr?.('Could not reach the server. Check your connection and try again.');
+    return false;
+  }
+}
+
+function renderSavedAccountsRows(list) {
+  if (!list.length) {
+    return '<div class="empty small" style="padding:1rem .5rem">No saved accounts yet on this device.</div>';
+  }
+  return list.map((acc) => {
+    const active = isSameAccount(acc, state.user);
+    const loc = [acc.panchayath, acc.district].filter(Boolean).join(', ');
+    const sub = acc.expired
+      ? 'Session expired — tap to sign in'
+      : [acc.email, loc].filter(Boolean).join(' · ');
+    return `<div class="acct-row ${active ? 'active' : ''} ${acc.expired ? 'expired' : ''}" role="listitem" data-sw-row="${esc(acc.email)}">
+      <button type="button" class="acct-row-main" data-sw-pick="${esc(acc.email)}" ${active ? 'aria-current="true"' : ''}>
+        ${savedAvatarHtml(acc)}
+        <span class="acct-row-info">
+          <span class="acct-row-title"><b${ml(acc.name)}>${esc(acc.name)}</b>${roleShortBadge(acc)}</span>
+          <span class="acct-row-sub ${acc.expired ? 'acct-exp' : ''}">${esc(sub)}</span>
+        </span>
+        ${active ? `<span class="acct-check" aria-label="Active account">${icon('check')}</span>` : ''}
+      </button>
+      <button type="button" class="acct-remove" data-sw-del="${esc(acc.email)}" title="Remove ${esc(acc.email)} from this device" aria-label="Remove ${esc(acc.email)}">×</button>
+    </div>`;
+  }).join('');
+}
+
+function openSwitchAccountsModal() {
+  if (state.user && state.token) {
+    upsertSavedAccount(state.user, state.token, localStorage.getItem('refreshToken') || '');
+  }
+  const initialSaved = getSavedAccounts();
+
+  openModal(`<div class="acct-modal-wrap" id="sw-wrap">
+      <div class="acct-switch-head">
+        <h2>Switch Accounts</h2>
+        <button type="button" class="acct-close-x" id="sw-x" aria-label="Close">×</button>
+      </div>
+      <div id="sw-err" class="cm-err" role="alert" hidden></div>
+      <div class="acct-switch-list" id="acct-switch-list" role="list">
+        ${renderSavedAccountsRows(initialSaved)}
+      </div>
+      <button type="button" class="btn block acct-add-primary" id="sw-add-acct">
+        ${icon('plus')}<span>Add account</span>
+      </button>
+      <div class="acct-switch-foot">
+        ${state.user ? `<button type="button" class="acct-signout-link" id="sw-logout">Sign out of ${esc(state.user.email)}</button>` : ''}
+      </div>
+    </div>`, { close: false });
+
+  const errEl = $('#sw-err');
+  const listEl = $('#acct-switch-list');
+  const setErr = (m) => { if (errEl) { errEl.textContent = m; errEl.hidden = !m; } };
+  const setBusy = (on) => { listEl?.querySelectorAll('button').forEach((b) => { b.disabled = on; }); };
+
+  // Sync live profiles, roles, badges & token validity from the database in the background.
+  if (initialSaved.length) {
+    fetch('/api/auth/sync-accounts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accounts: initialSaved }),
+    }).then((r) => (r.ok ? r.json() : null)).then((data) => {
+      if (!Array.isArray(data?.accounts)) return;
+      const synced = data.accounts.map((a) => ({ ...a, lastUsedAt: Date.now() }));
+      saveSavedAccounts(synced);
+      const curSynced = synced.find((a) => isSameAccount(a, state.user));
+      if (curSynced && !curSynced.expired) {
+        if (curSynced.accessToken && curSynced.accessToken !== state.token) {
+          state.token = curSynced.accessToken;
+          localStorage.setItem('token', curSynced.accessToken);
+        }
+        if (curSynced.refreshToken) localStorage.setItem('refreshToken', curSynced.refreshToken);
+      }
+      if ($('#acct-switch-list')) $('#acct-switch-list').innerHTML = renderSavedAccountsRows(getSavedAccounts());
+    }).catch(() => { /* keep local cached list */ });
+  }
+
+  $('#sw-x')?.addEventListener('click', closeModal);
+  $('#sw-add-acct')?.addEventListener('click', () => openAuthModal({ fromSwitcher: true }));
+  $('#sw-logout')?.addEventListener('click', async () => {
+    closeModal();
+    await logout(true, { forget: true, autoSwitch: true });
+    if (!state.user) openAuthModal({ authTab: 'login' });
+  });
+
+  listEl?.addEventListener('click', async (e) => {
+    const del = e.target.closest('[data-sw-del]');
+    if (del) {
+      e.stopPropagation();
+      const email = del.dataset.swDel;
+      const removingActive = state.user && state.user.email.toLowerCase() === email.toLowerCase();
+      removeSavedAccount(email);
+      toast(`Removed ${email} from this device`);
+      if (removingActive) {
+        closeModal();
+        await logout(true, { forget: false, autoSwitch: true });
+        if (!state.user) openAuthModal({ authTab: 'login' });
+        return;
+      }
+      listEl.innerHTML = renderSavedAccountsRows(getSavedAccounts());
+      return;
+    }
+    const pick = e.target.closest('[data-sw-pick]');
+    if (!pick) return;
+    const email = pick.dataset.swPick;
+    const acc = getSavedAccounts().find((a) => a.email.toLowerCase() === email.toLowerCase());
+    if (!acc) return;
+    if (acc.expired) {
+      openAuthModal({ fromSwitcher: true, prefillEmail: acc.email, notice: `Session expired for ${acc.email}. Please sign in again.` });
+      return;
+    }
+    if (isSameAccount(acc, state.user)) { closeModal(); return; }
+    switchToSavedAccount(acc, { setErr, setBusy });
+  });
+}
+
+function openAuthModal({ fromSwitcher = false, prefillEmail = '', notice = '', authTab = 'login' } = {}) {
+  const saved = getSavedAccounts();
+  openModal(`<div id="am-wrap"><div class="acct-switch-head">
+      ${fromSwitcher || saved.length ? `<button type="button" class="acct-back" id="am-back">← Switch Accounts</button>` : '<span></span>'}
+      <h2>${saved.length ? 'Add account' : 'Sign in / Create Account'}</h2>
+      <button type="button" class="acct-close-x" id="am-x" aria-label="Close">×</button>
+    </div>
+    <div class="seg compose-mode-tabs" id="am-tabs" role="tablist">
+      <button type="button" data-am="login" class="${authTab === 'login' ? 'active' : ''}">Sign In</button>
+      <button type="button" data-am="register" class="${authTab === 'register' ? 'active' : ''}">Create Account</button>
+    </div>
+    <div id="am-err" class="cm-err section" role="alert" ${notice ? '' : 'hidden'}>${esc(notice || '')}</div>
+
+    <form class="form section" id="am-login" novalidate ${authTab === 'register' ? 'hidden' : ''}>
+      <div><label for="am-email">Email</label><input id="am-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com" value="${esc(prefillEmail)}"></div>
       <div><label for="am-pw">Password</label><input id="am-pw" name="password" type="password" required autocomplete="current-password" placeholder="Enter your password"></div>
       <button class="btn block" type="submit">Sign In</button>
       <details class="auth-demo">
@@ -437,7 +736,7 @@ function openSwitchRoleModal() {
       </details>
     </form>
 
-    <form class="form section" id="am-register" novalidate hidden>
+    <form class="form section" id="am-register" novalidate ${authTab === 'register' ? '' : 'hidden'}>
       <div><label for="am-rname">Full Name</label><input id="am-rname" name="name" required maxlength="80" placeholder="e.g. Ravi Menon"></div>
       <div><label for="am-remail">Email</label><input id="am-remail" name="email" type="email" required placeholder="you@example.com"></div>
       <div><label for="am-rpw">Password</label><input id="am-rpw" name="password" type="password" minlength="6" required placeholder="Min. 6 characters"></div>
@@ -447,11 +746,14 @@ function openSwitchRoleModal() {
       </div>
       <button class="btn block" type="submit">Create Account</button>
     </form>
-    ${state.user ? `<div class="row section"><button type="button" class="btn danger small block" id="modal-logout">Sign out (${esc(state.user.email)})</button></div>` : ''}`);
+  </div>`, { close: false });
 
   const errEl = $('#am-err');
   const setErr = (m) => { errEl.textContent = m; errEl.hidden = !m; };
   window.bindDistrictPair?.($('#am-dist'), $('#am-panch'), { extraDistricts: state.meta.districts || [] });
+  $('#am-x')?.addEventListener('click', closeModal);
+  $('#am-back')?.addEventListener('click', () => openSwitchAccountsModal());
+  if (prefillEmail) setTimeout(() => $('#am-pw')?.focus(), 40);
 
   $('#am-tabs')?.addEventListener('click', (e) => {
     const b = e.target.closest('[data-am]'); if (!b) return;
@@ -486,7 +788,7 @@ function openSwitchRoleModal() {
     } catch (err) { setErr(err.message); }
   });
 
-  $('#modal-body').addEventListener('click', async (e) => {
+  $('#am-wrap')?.addEventListener('click', async (e) => {
     const opt = e.target.closest('[data-demo-email]');
     if (opt) {
       opt.disabled = true; setErr('');
@@ -494,11 +796,12 @@ function openSwitchRoleModal() {
         const res = await api('/login', { method: 'POST', body: { email: opt.dataset.demoEmail, password: opt.dataset.demoPw || 'demo1234' } });
         closeModal(); await authDone(res);
       } catch (err) { opt.disabled = false; setErr(err.message); }
-      return;
     }
-    if (e.target.closest('#modal-logout')) { closeModal(); logout(); }
   });
 }
+
+// Compatibility alias for any older caller (e.g. community.js).
+const openSwitchRoleModal = () => (state.user || getSavedAccounts().length ? openSwitchAccountsModal() : openAuthModal());
 
 async function renderRightRail(isFeed) {
   const rail = $('#right-rail');
@@ -536,7 +839,7 @@ async function renderRightRail(isFeed) {
       <a href="#/ledger">Blockchain Ledger</a> · <a href="#/knowledge">Learn Hub</a> · <a href="#/hub/work">Work &amp; Labor</a><br>
       © 2026 root · ${esc(state.settings.tagline || 'Farmer & Krishi Bhavan Network')}
     </div>`;
-  $('#rail-switch')?.addEventListener('click', openSwitchRoleModal);
+  $('#rail-switch')?.addEventListener('click', () => (u ? openSwitchAccountsModal() : openAuthModal({ authTab: 'register' })));
   try {
     const [mentors, dir] = await Promise.all([api('/mentors'), api('/directory' + (u?.district ? `?district=${encodeURIComponent(u.district)}` : ''))]);
     const list = [];
@@ -602,13 +905,13 @@ function renderChrome() {
         <span class="user-pill-meta">${esc(roleName)} · ${esc(u.district)}</span></span>${icon('chevron')}</a>
       <button type="button" class="btn secondary small block" id="side-switch">${icon('account')}<span>Account / Sign In</span></button>
       ${state.installEvent ? `<button class="btn secondary small block" id="side-install">${icon('install')}Install App</button>` : ''}`;
-    $('#side-switch')?.addEventListener('click', openSwitchRoleModal);
+    $('#side-switch')?.addEventListener('click', () => openSwitchAccountsModal());
     $('#side-install')?.addEventListener('click', promptInstall);
   } else {
     sf.innerHTML = `<a class="btn small block" href="#/login">Sign in / Join root</a>
       <button type="button" class="btn secondary small block" id="side-switch">${icon('account')}<span>Account / Sign In</span></button>
       ${state.installEvent ? `<button class="btn secondary small block" id="side-install">${icon('install')}Install App</button>` : ''}`;
-    $('#side-switch')?.addEventListener('click', openSwitchRoleModal);
+    $('#side-switch')?.addEventListener('click', () => openAuthModal());
     $('#side-install')?.addEventListener('click', promptInstall);
   }
 
@@ -979,7 +1282,7 @@ const views = {
         <button id="logout-btn" class="danger"><span class="mi">${icon('logout')}</span><span>Sign out</span>${icon('chevron', 'chev')}</button>
       </div>`;
     $('#logout-btn').addEventListener('click', () => logout());
-    $('#switch-btn').addEventListener('click', openSwitchRoleModal);
+    $('#switch-btn').addEventListener('click', () => openSwitchAccountsModal());
     let acctTab = 'posts';
     const renderAcctGrid = async () => {
       const host = $('#acct-ig-grid');
@@ -1597,7 +1900,7 @@ const views = {
           <a class="btn secondary small" href="#/feeds">Back to Home</a>
         </div>
       </div>`;
-      $('#dev-switch')?.addEventListener('click', openSwitchRoleModal);
+      $('#dev-switch')?.addEventListener('click', () => openAuthModal({ authTab: 'login' }));
       return;
     }
 
@@ -2810,21 +3113,25 @@ function openForgotPasswordModal(prefill = '') {
   });
 }
 
-async function authDone({ token, user }, { remember = true } = {}) {
-  state.token = token;
+async function authDone({ token, accessToken, refreshToken, user }, { remember = true } = {}) {
+  const activeToken = accessToken || token;
+  state.token = activeToken;
   if (remember) {
-    localStorage.setItem('token', token);
+    localStorage.setItem('token', activeToken);
+    if (refreshToken) localStorage.setItem('refreshToken', refreshToken);
     sessionStorage.removeItem('token');
     if (user) localStorage.setItem('user', JSON.stringify(user));
   } else {
-    sessionStorage.setItem('token', token);
+    sessionStorage.setItem('token', activeToken);
     localStorage.removeItem('token');
+    localStorage.removeItem('refreshToken');
     localStorage.removeItem('user');
   }
   await refreshUser();
+  if (state.user && activeToken) upsertSavedAccount(state.user, activeToken, refreshToken || '');
   try { state.meta = await api('/meta'); } catch {}
   toast(`Welcome, ${state.user.name}`);
-  location.hash = { farmer: '#/feeds', consumer: '#/market', officer: '#/inbox', vendor: '#/hub', mentor: '#/community', developer: '#/developer' }[state.user.role] || '#/feeds';
+  location.hash = { farmer: '#/feeds', consumer: '#/market', officer: '#/inbox', vendor: '#/hub', mentor: '#/community', admin: '#/admin', developer: '#/admin' }[state.user.role] || '#/feeds';
 }
 
 // ---------------- PWA ----------------
@@ -2910,7 +3217,7 @@ async function renderRoute() {
   closeModal();
   renderChrome();
   renderRightRail(name === 'feeds' && !arg);
-  document.body.classList.toggle('community-chat-mode', name === 'community' && (!arg || ['chats', 'groups', 'farmers'].includes(arg)));
+  document.body.classList.toggle('community-chat-mode', name === 'community' && (!arg || ['chats', 'requests', 'farmers'].includes(arg)));
   window.scrollTo(0, 0);
   try { await fn(arg && decodeURIComponent(arg), hashQuery); } catch (e) { view.innerHTML = `<div class="empty card">${esc(e.message)}</div>`; }
   if (['user', 'farmer', 'mentor', 'officer'].includes(state.user?.role)) refreshCommunity().then(renderChrome);

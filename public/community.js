@@ -2648,19 +2648,24 @@ async function openGroupInfoModal(groupId, onUpdated) {
   });
 }
 
-async function communityChatHub(container, initialTab = 'groups') {
-  let tab = ['chats', 'groups', 'farmers'].includes(initialTab) ? initialTab : (state.user ? 'groups' : 'groups');
+async function communityChatHub(container, initialTab = 'chats') {
+  let tab = ['chats', 'requests', 'farmers'].includes(initialTab) ? initialTab : (state.user ? 'chats' : 'farmers');
   let searchQ = '';
+  let filterDistrict = '';
+  let filterPanchayath = '';
   let conversations = [];
-  let groups = [];
+  let incomingReqs = [];
+  let outgoingReqs = [];
   let farmers = [];
-  let active = null; // { kind: 'direct' | 'group', id, title, subtitle, scope, data }
+  let active = null; // { kind: 'direct', id, other, title, subtitle, scope }
   let activeMessages = [];
   let lastMsgAt = 0;
   let pollTimer = null;
 
+  const distNames = window.keralaDistrictNames ? window.keralaDistrictNames() : [];
+
   container.innerHTML = `<div class="comm-shell" id="comm-shell">
-    <aside class="comm-left" aria-label="Chats and groups">
+    <aside class="comm-left" aria-label="Community connections and chats">
       <div class="comm-left-head">
         <div>
           <h1>Community</h1>
@@ -2670,24 +2675,32 @@ async function communityChatHub(container, initialTab = 'groups') {
             <a href="#/community/seeds">Seeds</a>
           </div>
         </div>
-        <button type="button" class="btn small" id="comm-new-group">${icon('plus')}New Group</button>
       </div>
       <div class="comm-tabs" id="comm-tabs" role="tablist">
-        <button type="button" data-ctab="chats" class="${tab === 'chats' ? 'active' : ''}">Direct Chats</button>
-        <button type="button" data-ctab="groups" class="${tab === 'groups' ? 'active' : ''}">Farmer Groups</button>
+        <button type="button" data-ctab="chats" class="${tab === 'chats' ? 'active' : ''}">Chats</button>
+        <button type="button" data-ctab="requests" class="${tab === 'requests' ? 'active' : ''}">Requests<span class="comm-req-badge" id="comm-req-badge" hidden>0</span></button>
         <button type="button" data-ctab="farmers" class="${tab === 'farmers' ? 'active' : ''}">Find Farmers</button>
       </div>
       <div class="comm-search">
         ${icon('search')}
-        <input id="comm-q" type="search" placeholder="Search farmers, groups, or chats..." aria-label="Search farmers, groups, or chats">
+        <input id="comm-q" type="search" placeholder="Search name, district, or panchayath..." aria-label="Search farmers or chats">
+      </div>
+      <div class="comm-loc-filters" id="comm-loc-filters" ${tab === 'farmers' ? '' : 'hidden'}>
+        <select id="comm-fdist" aria-label="Filter by district">
+          <option value="">All districts</option>
+          ${distNames.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('')}
+        </select>
+        <select id="comm-fpanch" aria-label="Filter by panchayath" disabled>
+          <option value="">All panchayaths</option>
+        </select>
       </div>
       <div class="comm-list" id="comm-list"></div>
     </aside>
     <section class="comm-right" id="comm-right" aria-label="Active conversation">
       <div class="comm-empty">
         <span class="big">${icon('forum')}</span>
-        <b>Welcome to root Community</b>
-        <p class="muted small">Chat directly with nearby farmers, mentors, and Krishi Bhavan officers, or join a crop group.</p>
+        <b>Connect with real farmers</b>
+        <p class="muted small">Follow farmers, mentors, or officers in your Panchayath. Once they accept your request, direct chat opens right here.</p>
       </div>
     </section>
   </div>`;
@@ -2695,40 +2708,60 @@ async function communityChatHub(container, initialTab = 'groups') {
   const shell = $('#comm-shell', container);
   const listEl = $('#comm-list', container);
   const rightEl = $('#comm-right', container);
+  const badgeEl = $('#comm-req-badge', container);
+  const locBar = $('#comm-loc-filters', container);
+  const fDist = $('#comm-fdist', container);
+  const fPanch = $('#comm-fpanch', container);
 
   const stopPoll = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
   state.cleanups.push(stopPoll);
 
+  const updateBadge = () => {
+    if (!badgeEl) return;
+    const n = incomingReqs.length;
+    badgeEl.hidden = !n;
+    badgeEl.textContent = n > 9 ? '9+' : String(n);
+  };
+
   const loadLists = async () => {
-    const qs = searchQ ? `?q=${encodeURIComponent(searchQ)}` : '';
-    const tasks = [
-      api('/community/groups' + qs).catch(() => []),
-      api('/community/farmers' + qs).catch(() => []),
-      state.user ? api('/community/conversations' + qs).catch(() => []) : Promise.resolve([]),
-    ];
-    [groups, farmers, conversations] = await Promise.all(tasks);
+    const fParams = new URLSearchParams();
+    if (searchQ) fParams.set('q', searchQ);
+    if (filterDistrict) fParams.set('district', filterDistrict);
+    if (filterPanchayath) fParams.set('panchayath', filterPanchayath);
+    const cQs = searchQ ? `?q=${encodeURIComponent(searchQ)}` : '';
+
+    const [fList, cList, reqData] = await Promise.all([
+      api('/community/farmers' + (fParams.toString() ? `?${fParams}` : '')).catch(() => []),
+      state.user ? api('/community/conversations' + cQs).catch(() => []) : Promise.resolve([]),
+      state.user ? api('/community/requests').catch(() => ({ incoming: [], outgoing: [] })) : Promise.resolve({ incoming: [], outgoing: [] }),
+    ]);
+    farmers = Array.isArray(fList) ? fList : [];
+    conversations = Array.isArray(cList) ? cList : [];
+    incomingReqs = Array.isArray(reqData?.incoming) ? reqData.incoming : [];
+    outgoingReqs = Array.isArray(reqData?.outgoing) ? reqData.outgoing : [];
+    updateBadge();
     renderLeftList();
   };
 
   const renderLeftList = () => {
     if (tab === 'chats') {
       if (!state.user) {
-        listEl.innerHTML = `<div class="comm-list-empty"><p class="muted small">Sign in to view and send direct messages.</p><button type="button" class="btn small" id="cl-signin">Sign in</button></div>`;
-        listEl.querySelector('#cl-signin')?.addEventListener('click', () => openSignInModal('Sign in to chat directly with farmers and mentors.'));
+        listEl.innerHTML = `<div class="comm-list-empty"><p class="muted small">Sign in to view your accepted connections and direct chats.</p><button type="button" class="btn small" id="cl-signin">Sign in</button></div>`;
+        listEl.querySelector('#cl-signin')?.addEventListener('click', () => openAuthModal({ authTab: 'login' }));
         return;
       }
       if (!conversations.length) {
-        listEl.innerHTML = `<div class="comm-list-empty"><p class="muted small">No direct chats yet.</p><button type="button" class="btn secondary small" id="cl-find">Find Farmers</button></div>`;
+        listEl.innerHTML = `<div class="comm-list-empty"><p class="muted small">No chats yet — follow a farmer and start chatting once they accept.</p><button type="button" class="btn small" id="cl-find">Find Farmers</button></div>`;
         listEl.querySelector('#cl-find')?.addEventListener('click', () => switchTab('farmers'));
         return;
       }
       listEl.innerHTML = conversations.map((c) => {
         const on = active?.kind === 'direct' && active.id === c.id;
-        const preview = c.lastMessage?.text || 'Start a conversation…';
+        const preview = c.lastMessage?.text || 'Connected — say hello!';
         return `<button type="button" class="comm-row ${on ? 'active' : ''}" data-open-conv="${esc(c.id)}">
           ${avatar(c.other)}
           <span class="cr-main">
-            <span class="cr-top"><b${ml(c.other.name)}>${esc(c.other.name)}</b><time>${c.lastMessage ? ago(c.lastMessage.at) : ''}</time></span>
+            <span class="cr-top"><b${ml(c.other.name)}>${esc(c.other.name)}</b>${roleBadge(c.other)}<time>${c.lastMessage ? ago(c.lastMessage.at) : ''}</time></span>
             <span class="cr-sub"><span class="cr-prev">${esc(preview)}</span>${c.unread ? `<span class="count">${c.unread}</span>` : ''}</span>
           </span>
         </button>`;
@@ -2736,49 +2769,72 @@ async function communityChatHub(container, initialTab = 'groups') {
       return;
     }
 
-    if (tab === 'groups') {
-      if (!groups.length) {
-        listEl.innerHTML = `<div class="comm-list-empty"><p class="muted small">No farmer groups match.</p></div>`;
+    if (tab === 'requests') {
+      if (!state.user) {
+        listEl.innerHTML = `<div class="comm-list-empty"><p class="muted small">Sign in to manage follow and chat requests.</p><button type="button" class="btn small" id="cl-signin-r">Sign in</button></div>`;
+        listEl.querySelector('#cl-signin-r')?.addEventListener('click', () => openAuthModal({ authTab: 'login' }));
         return;
       }
-      listEl.innerHTML = groups.map((g) => {
-        const on = active?.kind === 'group' && active.id === g.id;
-        const preview = g.lastMessage
-          ? (g.lastMessage.senderName ? `${g.lastMessage.senderName.split(' ')[0]}: ${g.lastMessage.text}` : g.lastMessage.text)
-          : (g.description || 'Farmer group');
-        return `<button type="button" class="comm-row ${on ? 'active' : ''}" data-open-group="${esc(g.id)}">
-          <span class="av grp-av" aria-hidden="true">${icon('users')}</span>
+      if (!incomingReqs.length && !outgoingReqs.length) {
+        listEl.innerHTML = `<div class="comm-list-empty"><p class="muted small">No pending requests right now.</p><button type="button" class="btn secondary small" id="cl-find-r">Find Farmers</button></div>`;
+        listEl.querySelector('#cl-find-r')?.addEventListener('click', () => switchTab('farmers'));
+        return;
+      }
+      const incHtml = incomingReqs.length ? `<div class="comm-sec-label">Incoming Requests (${incomingReqs.length})</div>` + incomingReqs.map((r) => `
+        <div class="comm-row comm-req-row">
+          ${avatar(r.user)}
           <span class="cr-main">
-            <span class="cr-top"><b>${esc(g.name)}</b><time>${g.lastMessage ? ago(g.lastMessage.at) : ''}</time></span>
-            <span class="cr-sub"><span class="cr-prev">${esc(preview)}</span>${g.unread ? `<span class="count">${g.unread}</span>` : ''}</span>
-            <span class="cr-meta">${g.memberCount} member${g.memberCount === 1 ? '' : 's'}${g.cropFocus ? ` · ${esc(g.cropFocus)}` : ''}${g.district && g.district !== 'ALL' ? ` · ${esc(g.district)}` : ''}</span>
+            <span class="cr-top"><b${ml(r.user.name)}>${esc(r.user.name)}</b>${roleBadge(r.user)}</span>
+            <span class="cr-meta">${esc([r.user.panchayath || r.user.subDistrict, r.user.district].filter(Boolean).join(', ') || 'Kerala')}</span>
+            <span class="comm-req-actions">
+              <button type="button" class="btn small comm-accept-btn" data-req-act="accept" data-req-id="${esc(r.id)}">Accept</button>
+              <button type="button" class="btn secondary small" data-req-act="decline" data-req-id="${esc(r.id)}">Decline</button>
+            </span>
           </span>
-        </button>`;
-      }).join('');
+        </div>`).join('') : '';
+      const outHtml = outgoingReqs.length ? `<div class="comm-sec-label">Sent Requests (${outgoingReqs.length})</div>` + outgoingReqs.map((r) => `
+        <div class="comm-row farmer-row">
+          ${avatar(r.user)}
+          <span class="cr-main">
+            <span class="cr-top"><b${ml(r.user.name)}>${esc(r.user.name)}</b>${roleBadge(r.user)}</span>
+            <span class="cr-meta">${esc([r.user.panchayath || r.user.subDistrict, r.user.district].filter(Boolean).join(', ') || 'Kerala')}</span>
+          </span>
+          <span class="comm-pill-requested">Requested</span>
+        </div>`).join('') : '';
+      listEl.innerHTML = incHtml + outHtml;
       return;
     }
 
     // Find Farmers
     if (!farmers.length) {
-      listEl.innerHTML = `<div class="comm-list-empty"><p class="muted small">No farmers match "${esc(searchQ)}".</p></div>`;
+      listEl.innerHTML = `<div class="comm-list-empty"><p class="muted small">No registered farmers match your filter.</p></div>`;
       return;
     }
-    listEl.innerHTML = farmers.map((f) => `
-      <div class="comm-row farmer-row">
+    listEl.innerHTML = farmers.map((f) => {
+      const st = f.connectionStatus || 'none';
+      let actionBtn = `<button type="button" class="btn small comm-follow-btn" data-follow-user="${esc(f.id)}">Follow</button>`;
+      if (st === 'pending_sent') {
+        actionBtn = `<button type="button" class="comm-pill-requested" disabled>Requested</button>`;
+      } else if (st === 'pending_received') {
+        actionBtn = `<button type="button" class="btn small comm-accept-btn" data-req-act="accept" data-req-id="${esc(f.connectionId)}">Accept</button>`;
+      } else if (st === 'accepted') {
+        actionBtn = `<button type="button" class="btn secondary small" data-dm-user="${esc(f.id)}">Message</button>`;
+      }
+      return `<div class="comm-row farmer-row">
         ${avatar(f)}
         <span class="cr-main">
-          <span class="cr-top"><b${ml(f.name)}>${esc(f.name)}</b></span>
-          <span class="cr-meta">${esc(ROLE_LABEL[f.role] || f.role)} · ${esc([f.subDistrict, f.district].filter(Boolean).join(', '))}</span>
+          <span class="cr-top"><b${ml(f.name)}>${esc(f.name)}</b>${roleBadge(f)}</span>
+          <span class="cr-meta">${esc([f.panchayath || f.subDistrict, f.district].filter(Boolean).join(', ') || 'Kerala')}</span>
           ${f.crops?.length ? `<span class="cr-crops">${f.crops.slice(0, 3).map((c) => `<span class="tag grey">${esc(c)}</span>`).join('')}</span>` : ''}
         </span>
-        <button type="button" class="btn secondary small" data-dm-user="${esc(f.id)}">Message</button>
-      </div>`).join('');
+        ${actionBtn}
+      </div>`;
+    }).join('');
   };
 
   const renderMessagesHtml = () => {
     let lastDay = '';
     const me = state.user?.id;
-    const isGroup = active?.kind === 'group';
     return activeMessages.map((m) => {
       const day = fmtDateDivider(m.at);
       const sep = day !== lastDay ? `<div class="comm-date-sep"><span>${esc(day)}</span></div>` : '';
@@ -2787,11 +2843,8 @@ async function communityChatHub(container, initialTab = 'groups') {
         return `${sep}<div class="comm-sys-msg">${esc(m.text)}</div>`;
       }
       const mine = Boolean(me && m.senderId === me);
-      const sender = m.sender || { name: 'Member', role: 'farmer' };
       return `${sep}<div class="comm-msg-row ${mine ? 'mine' : 'theirs'}">
-        ${!mine && isGroup ? avatar(sender, 'sm') : ''}
         <div class="comm-bubble ${mine ? 'mine' : 'theirs'} ${m.pending ? 'pending' : ''}">
-          ${!mine && isGroup ? `<div class="cb-sender"><b${ml(sender.name)}>${esc(sender.name)}</b>${roleBadge(sender)}</div>` : ''}
           <p${ml(m.text)}>${esc(m.text)}</p>
           <time>${m.pending ? 'Sending…' : fmtMsgTime(m.at)}</time>
         </div>
@@ -2807,23 +2860,22 @@ async function communityChatHub(container, initialTab = 'groups') {
   const renderActiveWindow = () => {
     if (!active) return;
     shell.classList.add('chat-open');
-    const isGroup = active.kind === 'group';
+    const other = active.other || { name: active.title };
     rightEl.innerHTML = `
       <header class="comm-head">
         <button type="button" class="icon-btn comm-back" id="comm-back" aria-label="Back to list">${icon('back')}</button>
-        ${isGroup ? `<span class="av grp-av" aria-hidden="true">${icon('users')}</span>` : avatar(active.other || { name: active.title })}
+        ${avatar(other)}
         <div class="ch-main">
-          <b>${esc(active.title)}</b>
+          <b>${esc(active.title)} ${roleBadge(other)}</b>
           <span>${esc(active.subtitle)}</span>
         </div>
-        ${active.scope ? `<span class="tag grey ch-scope">${esc(active.scope)}</span>` : ''}
-        ${isGroup ? `<button type="button" class="btn secondary small" id="comm-info-btn">Group Info</button>` : ''}
+        ${other.id ? `<a class="btn secondary small ch-prof-link" href="#/farmer/${esc(other.id)}">View Profile</a>` : ''}
       </header>
       <div class="comm-stream" id="comm-stream">
-        ${activeMessages.length ? renderMessagesHtml() : '<div class="comm-stream-empty muted small">No messages yet. Say hello to start the conversation!</div>'}
+        ${activeMessages.length ? renderMessagesHtml() : '<div class="comm-stream-empty muted small">You are now connected! Say hello to start the conversation.</div>'}
       </div>
       <form class="comm-composer" id="comm-form">
-        <textarea id="comm-input" rows="1" maxlength="1500" placeholder="${state.user ? (isGroup ? `Message ${active.title}…` : `Message ${active.title}…`) : 'Sign in to send a message…'}" aria-label="Type a message"></textarea>
+        <textarea id="comm-input" rows="1" maxlength="1500" placeholder="Message ${esc(active.title)}…" aria-label="Type a message"></textarea>
         <button type="submit" class="btn small comm-send" aria-label="Send message">${icon('send')}</button>
       </form>`;
 
@@ -2831,14 +2883,6 @@ async function communityChatHub(container, initialTab = 'groups') {
     rightEl.querySelector('#comm-back')?.addEventListener('click', () => {
       shell.classList.remove('chat-open');
       stopPoll();
-    });
-    rightEl.querySelector('#comm-info-btn')?.addEventListener('click', () => {
-      openGroupInfoModal(active.id, (updated) => {
-        active.subtitle = `${updated.memberCount} member${updated.memberCount === 1 ? '' : 's'}${updated.cropFocus ? ` · ${updated.cropFocus}` : ''}`;
-        loadLists();
-        const subEl = rightEl.querySelector('.ch-main span');
-        if (subEl) subEl.textContent = active.subtitle;
-      });
     });
 
     const input = rightEl.querySelector('#comm-input');
@@ -2853,7 +2897,7 @@ async function communityChatHub(container, initialTab = 'groups') {
     });
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (!state.user) return openSignInModal('Sign in to send messages in Community.');
+      if (!state.user) return openAuthModal({ authTab: 'login' });
       const text = input.value.trim();
       if (!text) return;
       input.value = '';
@@ -2864,10 +2908,7 @@ async function communityChatHub(container, initialTab = 'groups') {
       const stream = rightEl.querySelector('#comm-stream');
       if (stream) { stream.innerHTML = renderMessagesHtml(); scrollStreamBottom(); }
       try {
-        const endpoint = isGroup
-          ? `/community/groups/${encodeURIComponent(active.id)}/messages`
-          : `/community/conversations/${encodeURIComponent(active.id)}/messages`;
-        const saved = await api(endpoint, { method: 'POST', body: { text } });
+        const saved = await api(`/community/conversations/${encodeURIComponent(active.id)}/messages`, { method: 'POST', body: { text } });
         const idx = activeMessages.findIndex((m) => m.id === tempId);
         if (idx !== -1) activeMessages[idx] = saved;
         lastMsgAt = Math.max(lastMsgAt, saved.at || 0);
@@ -2889,10 +2930,7 @@ async function communityChatHub(container, initialTab = 'groups') {
     pollTimer = setInterval(async () => {
       if (document.hidden || !active) return;
       try {
-        const endpoint = active.kind === 'group'
-          ? `/community/groups/${encodeURIComponent(active.id)}/messages?after=${lastMsgAt}`
-          : `/community/conversations/${encodeURIComponent(active.id)}/messages?after=${lastMsgAt}`;
-        const res = await api(endpoint);
+        const res = await api(`/community/conversations/${encodeURIComponent(active.id)}/messages?after=${lastMsgAt}`);
         const fresh = (res.messages || []).filter((m) => !activeMessages.some((x) => x.id === m.id));
         if (fresh.length) {
           activeMessages.push(...fresh);
@@ -2905,29 +2943,8 @@ async function communityChatHub(container, initialTab = 'groups') {
     }, 4000);
   };
 
-  const openGroup = async (gid) => {
-    stopPoll();
-    try {
-      const res = await api(`/community/groups/${encodeURIComponent(gid)}/messages`);
-      const g = res.group;
-      active = {
-        kind: 'group',
-        id: g.id,
-        title: g.name,
-        subtitle: `${g.memberCount} member${g.memberCount === 1 ? '' : 's'}${g.cropFocus ? ` · ${g.cropFocus}` : ''}`,
-        scope: g.district === 'ALL' ? 'All Kerala' : [g.subDistrict, g.district].filter(Boolean).join(', '),
-      };
-      activeMessages = res.messages || [];
-      lastMsgAt = activeMessages.length ? activeMessages[activeMessages.length - 1].at : 0;
-      renderActiveWindow();
-      renderLeftList();
-      startPolling();
-      if (state.user) refreshCommunity().then(renderChrome);
-    } catch (err) { toast(err.message, true); }
-  };
-
   const openConversation = async (cid) => {
-    if (!state.user) return openSignInModal('Sign in to view direct messages.');
+    if (!state.user) return openAuthModal({ authTab: 'login' });
     stopPoll();
     try {
       const res = await api(`/community/conversations/${encodeURIComponent(cid)}/messages`);
@@ -2937,7 +2954,7 @@ async function communityChatHub(container, initialTab = 'groups') {
         id: c.id,
         other: c.other,
         title: c.other.name,
-        subtitle: `${ROLE_LABEL[c.other.role] || c.other.role} · ${[c.other.subDistrict, c.other.district].filter(Boolean).join(', ')}`,
+        subtitle: [c.other.panchayath || c.other.subDistrict, c.other.district].filter(Boolean).join(', ') || (ROLE_LABEL[c.other.role] || c.other.role),
         scope: c.other.district || '',
       };
       activeMessages = res.messages || [];
@@ -2952,12 +2969,26 @@ async function communityChatHub(container, initialTab = 'groups') {
   const switchTab = (next) => {
     tab = next;
     container.querySelectorAll('#comm-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.ctab === next));
+    if (locBar) locBar.hidden = next !== 'farmers';
     renderLeftList();
   };
 
   container.querySelector('#comm-tabs')?.addEventListener('click', (e) => {
     const b = e.target.closest('[data-ctab]');
     if (b) switchTab(b.dataset.ctab);
+  });
+
+  fDist?.addEventListener('change', () => {
+    filterDistrict = fDist.value;
+    filterPanchayath = '';
+    const list = window.keralaSubDistricts ? window.keralaSubDistricts(filterDistrict) : [];
+    fPanch.innerHTML = `<option value="">All panchayaths</option>${list.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}`;
+    fPanch.disabled = !filterDistrict;
+    loadLists();
+  });
+  fPanch?.addEventListener('change', () => {
+    filterPanchayath = fPanch.value;
+    loadLists();
   });
 
   let qt;
@@ -2967,22 +2998,60 @@ async function communityChatHub(container, initialTab = 'groups') {
     qt = setTimeout(() => loadLists(), 200);
   });
 
-  container.querySelector('#comm-new-group')?.addEventListener('click', () => {
-    openNewGroupModal(async (g) => {
-      switchTab('groups');
-      await loadLists();
-      await openGroup(g.id);
-    });
-  });
-
   listEl.addEventListener('click', async (e) => {
-    const gBtn = e.target.closest('[data-open-group]');
-    if (gBtn) return openGroup(gBtn.dataset.openGroup);
     const cBtn = e.target.closest('[data-open-conv]');
     if (cBtn) return openConversation(cBtn.dataset.openConv);
+
+    const followBtn = e.target.closest('[data-follow-user]');
+    if (followBtn) {
+      if (!state.user) return openAuthModal({ authTab: 'login', notice: 'Sign in to follow and connect with farmers.' });
+      followBtn.disabled = true;
+      try {
+        const res = await api('/community/follow', { method: 'POST', body: { targetUserId: followBtn.dataset.followUser } });
+        if (res.status === 'accepted' && res.conversation) {
+          toast('Connected! Direct chat unlocked.');
+          switchTab('chats');
+          await loadLists();
+          await openConversation(res.conversation.id);
+        } else {
+          toast('Follow request sent!');
+          await loadLists();
+        }
+        refreshCommunity().then(renderChrome);
+      } catch (err) {
+        followBtn.disabled = false;
+        toast(err.message, true);
+      }
+      return;
+    }
+
+    const reqBtn = e.target.closest('[data-req-act]');
+    if (reqBtn) {
+      if (!state.user) return openAuthModal({ authTab: 'login' });
+      const action = reqBtn.dataset.reqAct;
+      reqBtn.disabled = true;
+      try {
+        const res = await api(`/community/requests/${encodeURIComponent(reqBtn.dataset.reqId)}/respond`, { method: 'POST', body: { action } });
+        if (action === 'accept' && res.conversation) {
+          toast('Connection accepted — chat opened!');
+          switchTab('chats');
+          await loadLists();
+          await openConversation(res.conversation.id);
+        } else {
+          toast('Request declined');
+          await loadLists();
+        }
+        refreshCommunity().then(renderChrome);
+      } catch (err) {
+        reqBtn.disabled = false;
+        toast(err.message, true);
+      }
+      return;
+    }
+
     const dmBtn = e.target.closest('[data-dm-user]');
     if (dmBtn) {
-      if (!state.user) return openSignInModal('Sign in to start a direct chat with this farmer.');
+      if (!state.user) return openAuthModal({ authTab: 'login' });
       try {
         const conv = await api('/community/conversations', { method: 'POST', body: { userId: dmBtn.dataset.dmUser } });
         switchTab('chats');
@@ -2993,9 +3062,9 @@ async function communityChatHub(container, initialTab = 'groups') {
   });
 
   await loadLists();
-  // Auto-open the first farmer group on desktop so the hub feels alive immediately
-  if (window.innerWidth >= 768 && !active && groups.length) {
-    await openGroup(groups[0].id);
+  // Auto-open the most recent real accepted chat on desktop if one exists.
+  if (window.innerWidth >= 768 && !active && tab === 'chats' && conversations.length) {
+    await openConversation(conversations[0].id);
   }
 }
 
@@ -3007,9 +3076,9 @@ const communityViews = {
     await feedView($('#feed-host'));
   },
 
-  async community(tab = 'groups') {
+  async community(tab = 'chats') {
     if (['forum', 'mentors', 'seeds', 'directory'].includes(tab)) {
-      const subTabs = [['groups', 'Chat & Groups', 'message'], ['forum', 'Forum Q&A', 'forum'], ['mentors', 'Mentors', 'mentor'], ['seeds', 'Seed Exchange', 'seed'], ['directory', 'Nearby', 'users']];
+      const subTabs = [['chats', 'Chats', 'message'], ['forum', 'Forum Q&A', 'forum'], ['mentors', 'Mentors', 'mentor'], ['seeds', 'Seed Exchange', 'seed'], ['directory', 'Nearby', 'users']];
       view.innerHTML = `<div class="page-head"><div><h1>Community</h1><p class="muted small">Ask officers &amp; experts, find nearby farmers, and swap seeds.</p></div></div>
         <nav class="segmented" aria-label="Community sections">${subTabs.map(([k, l, ico]) => `<a href="#/community/${k}" class="${k === tab ? 'active' : ''}" ${k === tab ? 'aria-current="page"' : ''}>${icon(ico)}${l}</a>`).join('')}</nav>
         <div id="ctab" class="section"></div>`;
