@@ -2125,7 +2125,6 @@ const views = {
             <option value="user">Public User</option>
             <option value="farmer">Farmer (legacy)</option>
             <option value="officer">Krishi Bhavan Officer</option>
-            <option value="admin">Admin</option>
           </select>
         </div>
       </div>

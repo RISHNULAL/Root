@@ -1370,6 +1370,7 @@ function createApp({ dataDir = null, difficulty = 3, secret, officerCode = 'KRIS
     const panchayath = String(query.get('panchayath') || '').trim().toLowerCase();
     const role = String(query.get('role') || '').trim().toLowerCase();
     const list = db.users
+      .filter((u) => (u.role || '').toLowerCase() !== 'admin' && tierOf(u.role) !== 'admin')
       .filter((u) => !district || (u.district || '').toLowerCase() === district)
       .filter((u) => !panchayath || (u.panchayath || u.subDistrict || '').toLowerCase() === panchayath)
       .filter((u) => !role || (u.role || '').toLowerCase() === role || tierOf(u.role) === role)

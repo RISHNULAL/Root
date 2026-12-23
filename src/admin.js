@@ -286,12 +286,23 @@ function registerAdmin({ route, chain, HttpError, need, buildAdminMeta, str }) {
     const roleFilter = (query.get('role') || '').trim();
     const statusFilter = (query.get('status') || '').trim();
 
+    // Exclude admin accounts from the Users tab (managed under Settings -> Admin Assignments).
+    const [adminRoleRows, adminAssignRows] = await Promise.all([
+      sb.from('user_roles').select('user_id').eq('role', 'admin'),
+      sb.from('admin_user_assignments').select('user_id').eq('active', true),
+    ]);
+    const adminIds = [...new Set([
+      ...(adminRoleRows.data || []).map((r) => r.user_id),
+      ...(adminAssignRows.data || []).map((r) => r.user_id),
+    ].filter(Boolean))];
+
     let req = sb
       .from('profiles')
       .select('id, name, email, account_status, last_active_at, created_at', { count: 'exact' })
       .order('created_at', { ascending: false })
       .range(from, to);
 
+    if (adminIds.length) req = req.not('id', 'in', `(${adminIds.join(',')})`);
     if (q) req = req.or(`name.ilike.%${q}%,email.ilike.%${q}%`);
     if (statusFilter) req = req.eq('account_status', statusFilter);
 
