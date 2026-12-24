@@ -33,7 +33,7 @@ const ICONS = {
   volumeOn: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/>',
   volumeOff: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16.5 9.5 5 5"/><path d="m21.5 9.5-5 5"/>',
   work: '<rect x="3.5" y="7" width="17" height="13" rx="2"/><path d="M8.5 7V5a1.5 1.5 0 0 1 1.5-1.5h4A1.5 1.5 0 0 1 15.5 5v2"/><path d="M3.5 12.5h17"/>',
-  market: '<path d="M5.5 8h13l-1 12h-11z"/><path d="M9 8V7a3 3 0 0 1 6 0v1"/>',
+  market: '<path d="M4 9.5V19a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19V9.5"/><path d="M3 9.5 4.8 4.5h14.4L21 9.5a2.4 2.4 0 0 1-4.5 1.1 2.4 2.4 0 0 1-4.5 0 2.4 2.4 0 0 1-4.5 0A2.4 2.4 0 0 1 3 9.5z"/><path d="M9.5 20.5v-5.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v5.5"/>',
   cart: '<circle cx="9.5" cy="19.5" r="1.4"/><circle cx="17.5" cy="19.5" r="1.4"/><path d="M3 4.5h2.5l2 10.5h11l2-7H6.2"/>',
   farm: '<path d="M12 21v-9"/><path d="M12 12C12 8 9.5 5.5 4.5 5.5 4.5 9.5 7 12 12 12z"/><path d="M12 14.5c0-3.5 2.4-6 7.5-6 0 3.9-2.6 6-7.5 6z"/>',
   orders: '<path d="M20.5 7.5 12 3 3.5 7.5 12 12z"/><path d="M3.5 7.5v9L12 21l8.5-4.5v-9"/><path d="M12 12v9"/><path d="m7.8 5.3 8.5 4.5"/>',
@@ -144,7 +144,7 @@ function applySettings() {
   }
 }
 const online = () => state.meta.payments.mode === 'razorpay';
-const money = (n) => (online() ? '₹' : '₳') + ' ' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+const money = (n) => '₹ ' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
 // ---------------- infrastructure ----------------
 async function api(path, { method = 'GET', body } = {}) {
@@ -935,16 +935,17 @@ const views = {
   async market() {
     const cats = ['Fruits', 'Vegetables', 'Grains', 'Seeds', 'Agri-Rentals'];
     let cat = '', seedsCorner = false, district = '', subDistrict = '', sort = 'newest';
-    const isSeller = ['user', 'farmer', 'vendor', 'mentor'].includes(state.user?.role);
+    const isSeller = Boolean(state.user);
+    const loadedMap = new Map();
     view.innerHTML = `
       <section class="hero market-hero">
         <div class="row spread" style="align-items:flex-start;gap:.75rem;flex-wrap:wrap">
           <div>
-            <h1>Direct-to-Farmer Marketplace</h1>
+            <h1 class="mkt-hero-title">${icon('market')}<span>Direct-to-Farmer Marketplace</span></h1>
             <p>Fresh produce, native seeds, and agri-rentals with transparent escrow &amp; COD.</p>
           </div>
-          <div class="row" style="gap:.45rem">
-            ${isSeller ? `<button type="button" class="btn secondary small" id="mkt-add-prod">${icon('plus')}Add Product</button>` : ''}
+          <div class="row" style="gap:.45rem;flex-wrap:wrap">
+            <button type="button" class="btn secondary small mkt-sell-btn" id="mkt-add-prod">${icon('plus')}Sell Product</button>
             <button type="button" class="btn small cart-pill-btn" id="cart-btn" aria-label="Open shopping cart">
               ${icon('cart')}<span>Cart</span><span class="cart-badge" id="cart-badge" hidden>0</span>
             </button>
@@ -968,14 +969,17 @@ const views = {
         <button data-seeds="1">${icon('award')}Seed Sellers Corner</button>
       </div>
       <div id="mkt-region-note" class="card region-note section" hidden></div>
-      <div id="products" class="grid section"></div>
+      <div id="products" class="grid mkt-grid section"></div>
       <div id="mkt-fallback-wrap" class="section" hidden>
         <div class="kerala-divider"><span>Available Across Kerala</span></div>
-        <div id="products-fallback" class="grid"></div>
+        <div id="products-fallback" class="grid mkt-grid"></div>
       </div>`;
     syncCartBadge();
     $('#cart-btn')?.addEventListener('click', openCartDrawer);
-    $('#mkt-add-prod')?.addEventListener('click', () => addProductModal(() => load()));
+    $('#mkt-add-prod')?.addEventListener('click', () => {
+      if (!state.user) return openAuthModal({ authTab: 'login', notice: 'Sign in to list a product on the Marketplace.' });
+      addProductModal(() => load());
+    });
 
     const load = async () => {
       const noteEl = $('#mkt-region-note');
@@ -987,6 +991,8 @@ const views = {
         ...(district && { district }), ...(subDistrict && { subDistrict }),
       });
       const list = await api('/listings?' + qs);
+      loadedMap.clear();
+      list.forEach((p) => loadedMap.set(p.id, p));
       noteEl.hidden = true;
       fbWrap.hidden = true;
       fbGrid.innerHTML = '';
@@ -999,12 +1005,13 @@ const views = {
         noteEl.hidden = false;
         noteEl.innerHTML = `<span>No listings in <b>${esc(locLabel)}</b> yet — showing products available across Kerala below.</span>`;
         const allList = await api('/listings?' + new URLSearchParams({ sort, ...(cat && { category: cat }), ...(seedsCorner && { seedsCorner: '1' }) }));
+        allList.forEach((p) => loadedMap.set(p.id, p));
         if (allList.length) {
           fbWrap.hidden = false;
           fbGrid.innerHTML = allList.map(productCard).join('');
         }
       } else {
-        $('#products').innerHTML = `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('search')}</span>No listings match yet.</div>`;
+        $('#products').innerHTML = `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('market')}</span>No listings match yet.</div>`;
       }
     };
 
@@ -1027,6 +1034,28 @@ const views = {
       load();
     });
     const onCardClick = (e) => {
+      const addBtn = e.target.closest('[data-quick-add]');
+      if (addBtn) {
+        e.stopPropagation();
+        const p = loadedMap.get(addBtn.dataset.quickAdd);
+        if (!p || p.stock <= 0) return toast('Currently out of stock', true);
+        if (state.user && state.user.id === p.farmerId) return toast('This is your own listing');
+        cartStore.add(p, 1);
+        toast(`Added ${p.name} to cart`);
+        return;
+      }
+      const buyBtn = e.target.closest('[data-quick-buy]');
+      if (buyBtn) {
+        e.stopPropagation();
+        const p = loadedMap.get(buyBtn.dataset.quickBuy);
+        if (!p || p.stock <= 0) return toast('Currently out of stock', true);
+        if (state.user && state.user.id === p.farmerId) return toast('You cannot buy your own listing', true);
+        openCheckoutModal([{
+          productId: p.id, name: p.name, unit: p.unit, price: p.price, stock: p.stock,
+          quantity: 1, photo: p.photos?.[0] || '', farmerId: p.farmerId, farmerName: p.farmName || p.farmerName,
+        }], { fromCart: false });
+        return;
+      }
       const c = e.target.closest('[data-product]');
       if (c) showProduct(c.dataset.product).catch((err) => toast(err.message, true));
     };
@@ -2483,7 +2512,7 @@ async function workDirectoryView(container) {
           <div><label for="wc">Workers count</label><input id="wc" name="workersCount" type="number" min="1" step="1" value="1" required></div>
         </div>
         <div class="two">
-          <div><label for="wr">Rate (${online() ? '₹' : '₳'})</label><input id="wr" name="rate" type="number" min="1" step="1" required placeholder="850"></div>
+          <div><label for="wr">Rate (₹)</label><input id="wr" name="rate" type="number" min="1" step="1" required placeholder="850"></div>
           <div><label for="wu">Per</label><input id="wu" name="rateUnit" value="day" required maxlength="20" placeholder="day / acre / hour"></div>
         </div>
         <div class="two">
@@ -2528,20 +2557,57 @@ function txSummary(t) {
   }
 }
 
+const CAT_PLACEHOLDER_META = {
+  Fruits: { bg: '#e9f4e6', fg: '#1c6336', ico: 'leaf' },
+  Vegetables: { bg: '#e6f2e8', fg: '#165a31', ico: 'farm' },
+  Grains: { bg: '#f4f0e1', fg: '#7c5d10', ico: 'award' },
+  Seeds: { bg: '#e2efe4', fg: '#124426', ico: 'seed' },
+  'Agri-Rentals': { bg: '#e5eff4', fg: '#1b5169', ico: 'work' },
+  Spices: { bg: '#f5ece4', fg: '#7a3e1d', ico: 'leaf' },
+  Dairy: { bg: '#eaf1f6', fg: '#23516e', ico: 'shield' },
+  Other: { bg: '#eef4ec', fg: '#2d8a4e', ico: 'market' },
+};
+
+function categoryPlaceholderVisual(p) {
+  const m = CAT_PLACEHOLDER_META[p.category] || CAT_PLACEHOLDER_META.Other;
+  return `<div class="prod-ph" style="background:${m.bg};color:${m.fg}" aria-hidden="true">
+    <span class="prod-ph-ico">${icon(m.ico)}</span>
+    <span class="prod-ph-lbl">${esc(p.category || 'Produce')}</span>
+  </div>`;
+}
+
 function productCard(p) {
   const thumb = p.photos?.[0]
     ? `<img src="${esc(p.photos[0])}" alt="${esc(p.name)}" loading="lazy">`
-    : productEmoji(p);
-  const badge = p.category === 'Seeds' || p.isSeedSeller
-    ? '<span class="tag badge-expert">Seed Seller</span>'
-    : p.category === 'Agri-Rentals'
-      ? '<span class="tag blue">Rental</span>'
-      : p.organic ? '<span class="tag">Organic</span>' : '';
-  return `<button class="card product cat-${esc(p.category)}" data-product="${p.id}" aria-label="${esc(p.name)}">
+    : categoryPlaceholderVisual(p);
+  const badge = p.stock <= 0
+    ? '<span class="tag red">Out of Stock</span>'
+    : p.organic
+      ? '<span class="tag">Organic</span>'
+      : p.category === 'Seeds' || p.isSeedSeller
+        ? '<span class="tag badge-expert">Seed Seller</span>'
+        : p.stock <= 5
+          ? '<span class="tag amber">Low Stock</span>'
+          : p.category === 'Agri-Rentals'
+            ? '<span class="tag blue">Rental</span>'
+            : '<span class="tag">In Stock</span>';
+  const isOwn = Boolean(state.user && state.user.id === p.farmerId);
+  const loc = [p.subDistrict, p.district].filter(Boolean).join(', ');
+  return `<article class="card product cat-${esc(p.category)}" data-product="${esc(p.id)}" role="button" tabindex="0" aria-label="${esc(p.name)}">
     <div class="thumb">${thumb}${badge}</div>
-    <div class="body"><h3${ml(p.name)}>${esc(p.name)}</h3><div class="farm"${ml(p.farmName || p.farmerName)}>${esc(p.farmName || p.farmerName)} · ${esc(p.subDistrict || p.district)}</div>
-      <div class="price">${money(p.price)} <small>/ ${esc(p.unit)}</small></div>
-      ${harvest(p.harvestDate) ? `<div class="harv ${harvest(p.harvestDate).due ? 'due' : ''}" title="${esc(harvest(p.harvestDate).text)}">${icon('calendar')}${harvest(p.harvestDate, { short: true }).text}</div>` : ''}</div></button>`;
+    <div class="body">
+      <h3 class="prod-title"${ml(p.name)}>${esc(p.name)}</h3>
+      <div class="farm"${ml(p.farmName || p.farmerName)}>${esc(p.farmName || p.farmerName)}${loc ? ` · ${esc(loc)}` : ''}</div>
+      <div class="price currency">${money(p.price)} <small>/ ${esc(p.unit)}</small></div>
+      ${harvest(p.harvestDate) ? `<div class="harv ${harvest(p.harvestDate).due ? 'due' : ''}" title="${esc(harvest(p.harvestDate).text)}">${icon('calendar')}${harvest(p.harvestDate, { short: true }).text}</div>` : ''}
+      ${isOwn
+        ? `<div class="prod-actions"><span class="muted small">Your listing · ${p.stock} ${esc(p.unit)} left</span></div>`
+        : `<div class="prod-actions">
+            <button type="button" class="btn-add-cart" data-quick-add="${esc(p.id)}" ${p.stock <= 0 ? 'disabled' : ''}>${icon('cart')}<span>Add</span></button>
+            <button type="button" class="btn-buy-now" data-quick-buy="${esc(p.id)}" ${p.stock <= 0 ? 'disabled' : ''}>Buy Now</button>
+          </div>`}
+    </div>
+  </article>`;
 }
 
 const cartStore = (() => {
@@ -2753,7 +2819,7 @@ async function showProduct(id) {
   let qty = 1;
   openModal(`
     <div class="pd-gallery">
-      ${p.photos?.length ? `<img class="pd-hero-img" id="pd-hero-img" src="${esc(p.photos[0])}" alt="${esc(p.name)}">` : `<div class="pd-hero-ph">${productEmoji(p)}</div>`}
+      ${p.photos?.length ? `<img class="pd-hero-img" id="pd-hero-img" src="${esc(p.photos[0])}" alt="${esc(p.name)}">` : `<div class="pd-hero-ph">${categoryPlaceholderVisual(p)}</div>`}
       ${p.photos?.length > 1 ? `<div class="pd-thumbs">${p.photos.map((src, i) => `<button type="button" class="pd-thumb ${i === 0 ? 'active' : ''}" data-pd-src="${esc(src)}"><img src="${esc(src)}" alt=""></button>`).join('')}</div>` : ''}
     </div>
     <div class="row" style="gap:.35rem;margin-top:.65rem;flex-wrap:wrap">
@@ -2800,12 +2866,28 @@ async function showProduct(id) {
     });
   });
   $('#pd-chat-seller')?.addEventListener('click', async () => {
-    if (!state.user) return openSignInModal('Sign in to chat with this seller.');
+    if (!state.user) return openAuthModal({ authTab: 'login', notice: 'Sign in to chat with this seller.' });
     try {
       await api('/community/conversations', { method: 'POST', body: { userId: p.farmerId } });
       closeModal();
       location.hash = '#/community/chats';
-    } catch (err) { toast(err.message, true); }
+    } catch (err) {
+      if (/follow/i.test(err.message)) {
+        try {
+          const res = await api('/community/follow', { method: 'POST', body: { targetUserId: p.farmerId } });
+          if (res.status === 'accepted' && res.conversation) {
+            closeModal();
+            location.hash = '#/community/chats';
+          } else {
+            toast('Follow request sent to seller! Chat unlocks once they accept.');
+            const btn = $('#pd-chat-seller');
+            if (btn) { btn.disabled = true; btn.textContent = 'Request Sent'; }
+          }
+        } catch (e2) { toast(e2.message, true); }
+      } else {
+        toast(err.message, true);
+      }
+    }
   });
   const syncQty = () => { const el = $('#pd-qty'); if (el) el.textContent = String(qty); };
   $('#pd-dec')?.addEventListener('click', () => { qty = Math.max(1, qty - 1); syncQty(); });
@@ -2913,7 +2995,7 @@ function productForm(p = {}) {
       <div><label>Unit</label><select name="unit">${[...new Set([curUnit, ...units])].map((u) => `<option value="${esc(u)}" ${u === curUnit ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select></div>
     </div>
     <div class="two">
-      <div><label>Price (${online() ? '₹' : '₹ / ₳'} per unit)</label><input name="price" type="number" inputmode="decimal" min="0.01" step="0.01" required value="${p.price ?? ''}"></div>
+      <div><label>Price (₹ per unit)</label><input name="price" type="number" inputmode="decimal" min="0.01" step="0.01" required value="${p.price ?? ''}"></div>
       <div><label>Available Stock</label><input name="stock" type="number" inputmode="decimal" min="0" step="any" required value="${p.stock ?? ''}"></div>
     </div>
     <div class="two">

@@ -2,8 +2,8 @@
 // Service worker: app shell works offline; API calls always go to the network,
 // except Knowledge Hub reads, which fall back to the last copy when offline.
 
-const VERSION = 'root-v26';
-const SHELL = ['/', '/index.html', '/styles.css?v=26', '/kerala-locations.js?v=26', '/community.js?v=26', '/app.js?v=26', '/manifest.webmanifest', '/root-logo.png'];
+const VERSION = 'root-v27';
+const SHELL = ['/', '/index.html', '/styles.css?v=27', '/kerala-locations.js?v=27', '/community.js?v=27', '/app.js?v=27', '/manifest.webmanifest', '/root-logo.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
