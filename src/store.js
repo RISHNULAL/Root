@@ -75,13 +75,14 @@ const buildDefaultLocalBodies = () => {
 const EMPTY = {
   users: [], products: [], orders: [], notices: [], reads: {},
   posts: [], uploads: [], threads: [], messages: [], seeds: [],
-  bookmarks: {}, topics: [], workers: [],
+  bookmarks: {}, topics: [], workers: [], farmland_posts: [],
   conversations: [], conversation_members: [], groups: [], group_members: [],
   user_connections: [],
   order_items: [], order_status_history: [], payments: [], notifications: [],
   local_bodies: [],
   audit_logs: [],
   sessions: [],
+  password_resets: [],
   videos: [],
   interactions: {},
   follows: {},
@@ -122,6 +123,7 @@ class Store {
   get bookmarks() { return this.data.bookmarks; }
   get topics() { return this.data.topics; }
   get workers() { return this.data.workers; }
+  get farmland_posts() { return (Array.isArray(this.data.farmland_posts) ? this.data.farmland_posts : (this.data.farmland_posts = [])); }
   get conversations() { return (Array.isArray(this.data.conversations) ? this.data.conversations : (this.data.conversations = [])); }
   get conversation_members() { return (Array.isArray(this.data.conversation_members) ? this.data.conversation_members : (this.data.conversation_members = [])); }
   get groups() { return (Array.isArray(this.data.groups) ? this.data.groups : (this.data.groups = [])); }
@@ -142,6 +144,9 @@ class Store {
   }
   get sessions() {
     return (Array.isArray(this.data.sessions) ? this.data.sessions : (this.data.sessions = []));
+  }
+  get password_resets() {
+    return (Array.isArray(this.data.password_resets) ? this.data.password_resets : (this.data.password_resets = []));
   }
   get videos() {
     if (!Array.isArray(this.data.videos) || !this.data.videos.length) {

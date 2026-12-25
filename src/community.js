@@ -288,7 +288,7 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
   });
   const isSaved = (uid, pid) => Boolean(uid && (db.bookmarks[uid] || []).includes(pid));
   const postView = (p, viewer, { allComments = false } = {}) => ({
-    id: p.id, type: p.type, text: p.text, photos: p.photos, ...(p.video && { video: p.video }),
+    id: p.id, type: p.type, text: p.text, ...(p.text_ml && { text_ml: p.text_ml }), photos: p.photos, ...(p.video && { video: p.video }),
     ...(p.youtubeUrl && { youtubeUrl: p.youtubeUrl, youtubeId: p.youtubeId || parseYouTubeId(p.youtubeUrl) }),
     ...(p.pinned && { pinned: true }), ...(p.tags?.length && { tags: p.tags }),
     ...(p.noticeId && { noticeId: p.noticeId }),
@@ -331,7 +331,7 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
         const a = userById(p.authorId) || {};
         if (district && fold(a.district || '') !== fold(district) && fold(p.district || '') !== fold(district)) return false;
         if (subDistrict && fold(a.subDistrict || '') !== fold(subDistrict)) return false;
-        return matches(q, p.text, a.name || '', a.district || '', a.subDistrict || '', p.tags || []);
+        return matches(q, p.text, p.text_ml || '', a.name || '', a.district || '', a.subDistrict || '', p.tags || []);
       })
       .sort((a, b) => {
         if (!type && !author && before === Infinity) {
@@ -365,8 +365,9 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
     const tags = list(body.tags, 'Tags', { maxItems: 6, max: 30 });
     if (!text && !photos.length && !videos.length && !youtubeId) throw new HttpError(400, 'Write something or add a photo or video');
     const isShort = Boolean(ytRaw && /\/shorts\//i.test(ytRaw));
+    const text_ml = str(body.text_ml || body.description_ml || '', 'Malayalam text', { max: 3000, required: false });
     const p = {
-      id: id(), authorId: user.id, type, text, photos,
+      id: id(), authorId: user.id, type, text, ...(text_ml && { text_ml }), photos,
       ...(videos[0] && { video: videos[0] }),
       ...(youtubeId && { youtubeUrl: isShort ? `https://www.youtube.com/shorts/${youtubeId}` : `https://www.youtube.com/watch?v=${youtubeId}`, youtubeId }),
       ...(tags.length && { tags }), ...(user.role === 'officer' && body.pinned && { pinned: true }),
@@ -1174,62 +1175,109 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
   });
 
   // ---------- agricultural work & labor supply ----------
+  const canManageWork = (w, u) => Boolean(u && (w.ownerId === u.id || u.role === 'admin'));
   const workView = (w, viewer) => ({
-    ...w, owner: card(userById(w.ownerId)),
-    mine: Boolean(viewer && (viewer.id === w.ownerId || viewer.role === 'officer')),
+    ...w,
+    panchayath: w.panchayath || w.subDistrict || '',
+    owner: card(userById(w.ownerId)),
+    isOwner: Boolean(viewer && viewer.id === w.ownerId),
+    mine: canManageWork(w, viewer),
   });
 
   route('GET', '/api/work', ({ user, query }) => {
-    const district = query.get('district'), subDistrict = query.get('subDistrict'), skillType = query.get('skillType'), q = query.get('q'), owner = query.get('owner');
+    const district = query.get('district') || '';
+    const subDistrict = query.get('panchayath') || query.get('subDistrict') || '';
+    const skillType = query.get('service') || query.get('skillType') || '';
+    const q = query.get('q') || '';
+    const owner = query.get('owner') || '';
+    const includeMine = query.get('includeMine') === '1';
     const out = db.workers
-      .filter((w) => (owner ? w.ownerId === owner : w.status === 'open'))
+      .filter((w) => {
+        if (owner) return w.ownerId === owner;
+        if (w.status === 'open') return true;
+        if (includeMine && user && (w.ownerId === user.id || user.role === 'admin')) return true;
+        return false;
+      })
       .filter((w) => !district || fold(w.district) === fold(district))
-      .filter((w) => !subDistrict || fold(w.subDistrict || '') === fold(subDistrict))
+      .filter((w) => !subDistrict || fold(w.panchayath || w.subDistrict || '') === fold(subDistrict))
       .filter((w) => !skillType || w.skillType === skillType)
-      .filter((w) => matches(q, w.title, w.skillType, w.district, w.subDistrict || '', w.place || '', w.notes || '', (userById(w.ownerId) || {}).name || ''))
-      .sort((a, b) => b.createdAt - a.createdAt)
+      .filter((w) => matches(q, w.title, w.skillType, w.district, w.panchayath || w.subDistrict || '', w.place || '', w.notes || '', (userById(w.ownerId) || {}).name || ''))
+      .sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt))
       .map((w) => workView(w, user));
     return { body: out };
   });
 
   route('POST', '/api/work', ({ user, body }) => {
-    need(user, 'user', 'farmer', 'vendor', 'mentor', 'officer');
-    const skillType = str(body.skillType || 'General Farm Labor', 'Skill type');
+    need(user, 'user', 'farmer', 'vendor', 'mentor', 'officer', 'admin');
+    const skillType = str(body.service || body.skillType || 'General Farm Labor', 'Skill type');
     if (!WORK_SKILLS.includes(skillType)) throw new HttpError(400, 'Unknown work category');
+    const sd = str(body.panchayath ?? body.subDistrict ?? user.panchayath ?? user.subDistrict ?? '', 'Sub-District / Panchayath', { max: 80, required: false });
+    const now = Date.now();
     const w = {
       id: id(), ownerId: user.id,
       title: str(body.title, 'Service / Crew title', { max: 100 }),
+      title_ml: str(body.title_ml || '', 'Malayalam title', { max: 150, required: false }),
       skillType,
       workersCount: num(body.workersCount || 1, 'Team size', { min: 1, integer: true }),
       rate: num(body.rate, 'Rate', { min: 1 }),
       rateUnit: str(body.rateUnit || 'day', 'Rate unit', { max: 20 }),
       district: str(body.district || user.district, 'District', { max: 60 }),
-      subDistrict: str(body.subDistrict ?? user.subDistrict ?? '', 'Sub-District', { max: 80, required: false }),
+      subDistrict: sd,
+      panchayath: sd,
       place: str(body.place ?? user.place ?? '', 'Place', { max: 100, required: false }),
       phone: str(body.phone, 'Contact phone', { max: 20 }),
-      notes: str(body.notes, 'Notes', { max: 400, required: false }),
-      status: 'open', createdAt: Date.now(),
+      notes: str(body.notes ?? body.description ?? '', 'Notes', { max: 400, required: false }),
+      notes_ml: str(body.notes_ml ?? body.description_ml ?? '', 'Malayalam notes', { max: 600, required: false }),
+      status: body.status === 'closed' ? 'closed' : 'open',
+      createdAt: now,
+      updatedAt: now,
     };
     db.workers.push(w);
     db.save();
     return { status: 201, body: workView(w, user) };
   });
 
-  route('PATCH', '/api/work/:id', ({ user, params, body }) => {
+  const updateWorkHandler = ({ user, params, body }) => {
     need(user);
     const w = db.workers.find((x) => x.id === params.id);
-    if (!w) throw new HttpError(404, 'Listing not found');
-    if (w.ownerId !== user.id && user.role !== 'officer') throw new HttpError(403, 'Not allowed');
-    if (body.status && ['open', 'closed'].includes(body.status)) w.status = body.status;
+    if (!w) throw new HttpError(404, 'Work listing not found');
+    if (!canManageWork(w, user)) throw new HttpError(403, 'Only the post owner or an admin can edit this listing');
+    if (body.title !== undefined) w.title = str(body.title, 'Service / Crew title', { max: 100 });
+    if (body.title_ml !== undefined) w.title_ml = str(body.title_ml, 'Malayalam title', { max: 150, required: false });
+    if (body.service !== undefined || body.skillType !== undefined) {
+      const skillType = str(body.service ?? body.skillType, 'Skill type');
+      if (!WORK_SKILLS.includes(skillType)) throw new HttpError(400, 'Unknown work category');
+      w.skillType = skillType;
+    }
+    if (body.workersCount !== undefined) w.workersCount = num(body.workersCount, 'Team size', { min: 1, integer: true });
+    if (body.rate !== undefined) w.rate = num(body.rate, 'Rate', { min: 1 });
+    if (body.rateUnit !== undefined) w.rateUnit = str(body.rateUnit, 'Rate unit', { max: 20 });
+    if (body.district !== undefined) w.district = str(body.district, 'District', { max: 60 });
+    if (body.panchayath !== undefined || body.subDistrict !== undefined) {
+      const sd = str(body.panchayath ?? body.subDistrict ?? '', 'Sub-District / Panchayath', { max: 80, required: false });
+      w.subDistrict = sd;
+      w.panchayath = sd;
+    }
+    if (body.place !== undefined) w.place = str(body.place, 'Place', { max: 100, required: false });
+    if (body.phone !== undefined) w.phone = str(body.phone, 'Contact phone', { max: 20 });
+    if (body.notes !== undefined || body.description !== undefined) w.notes = str(body.notes ?? body.description ?? '', 'Notes', { max: 400, required: false });
+    if (body.notes_ml !== undefined || body.description_ml !== undefined) w.notes_ml = str(body.notes_ml ?? body.description_ml ?? '', 'Malayalam notes', { max: 600, required: false });
+    if (body.status !== undefined) {
+      if (!['open', 'closed'].includes(body.status)) throw new HttpError(400, 'Status must be open or closed');
+      w.status = body.status;
+    }
+    w.updatedAt = Date.now();
     db.save();
     return { body: workView(w, user) };
-  });
+  };
+  route('PUT', '/api/work/:id', updateWorkHandler);
+  route('PATCH', '/api/work/:id', updateWorkHandler);
 
   route('DELETE', '/api/work/:id', ({ user, params }) => {
     need(user);
     const idx = db.workers.findIndex((x) => x.id === params.id);
-    if (idx === -1) throw new HttpError(404, 'Listing not found');
-    if (db.workers[idx].ownerId !== user.id && user.role !== 'officer') throw new HttpError(403, 'Not allowed');
+    if (idx === -1) throw new HttpError(404, 'Work listing not found');
+    if (!canManageWork(db.workers[idx], user)) throw new HttpError(403, 'Only the post owner or an admin can delete this listing');
     db.workers.splice(idx, 1);
     db.save();
     return { body: { ok: true } };
@@ -1243,7 +1291,7 @@ function registerCommunity({ route, db, HttpError, str, num, need, id, dataDir, 
         const a = userById(p.authorId) || {};
         if (district && fold(a.district || '') !== fold(district) && fold(p.district || '') !== fold(district)) return false;
         if (subDistrict && fold(a.subDistrict || '') !== fold(subDistrict)) return false;
-        return matches(q, p.text, a.name || '', a.district || '', a.subDistrict || '', p.tags || []);
+        return matches(q, p.text, p.text_ml || '', a.name || '', a.district || '', a.subDistrict || '', p.tags || []);
       })
       .map((p) => postView(p, viewer));
   };

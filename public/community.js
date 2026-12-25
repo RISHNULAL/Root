@@ -41,8 +41,8 @@ function youtubeCard(url, title = 'Watch video') {
       </button>
     </div>
     <div class="yt-bar">
-      <span class="yt-label">${icon('video')}YouTube Video</span>
-      <a class="btn secondary small" href="${esc(watchUrl)}" target="_blank" rel="noopener noreferrer">Watch on YouTube${icon('external')}</a>
+      <span class="yt-label">${icon('video')}${esc(window.rootI18n?.t?.('video_label', 'YouTube Video') || 'YouTube Video')}</span>
+      <a class="btn secondary small" href="${esc(watchUrl)}" target="_blank" rel="noopener noreferrer">${esc(window.rootI18n?.t?.('watch_youtube', 'Watch on YouTube') || 'Watch on YouTube')}${icon('external')}</a>
     </div>
   </div>`;
 }
@@ -58,7 +58,7 @@ function featuredVideosHtml(videos = [], { compact = false, title = 'Curated Agr
       </div>
       <div class="row" style="gap:.4rem">
         ${canAdd ? `<button type="button" class="btn secondary small" data-add-fvid="1">${icon('plus')}Add video</button>` : ''}
-        ${compact ? '<a class="link small" href="#/knowledge">See all →</a>' : ''}
+        ${compact ? `<a class="link small" href="#/knowledge">${esc(window.rootI18n?.t?.('see_all', 'See all →') || 'See all →')}</a>` : ''}
       </div>
     </div>
     <div class="fv-grid ${compact ? 'scroller' : ''}">
@@ -147,9 +147,13 @@ const prefsStore = (() => {
 
 function formatViews(n) {
   const v = Number(n) || 0;
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1).replace(/\.0$/, '')}M views`;
-  if (v >= 1_000) return `${(v / 1_000).toFixed(1).replace(/\.0$/, '')}K views`;
-  return v ? `${v} view${v === 1 ? '' : 's'}` : 'New';
+  const tr = window.rootI18n?.t;
+  const vw = tr ? tr('views_word', 'views') : 'views';
+  const v1 = tr ? tr('view_word', 'view') : 'view';
+  const nw = tr ? tr('new_word', 'New') : 'New';
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1).replace(/\.0$/, '')}M ${vw}`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1).replace(/\.0$/, '')}K ${vw}`;
+  return v ? `${v} ${v === 1 ? v1 : vw}` : nw;
 }
 
 function trackInteraction(kind, { id = '', category = '', tags = [], q = '' } = {}) {
@@ -789,15 +793,18 @@ function videoLibraryCard(v) {
   const cat = v.category || v.topic || 'Agriculture';
   const chan = v.channelTitle || v.channel || '';
   const reason = v.reason || '';
+  const catLbl = window.rootI18n?.catLabel ? window.rootI18n.catLabel(cat) : cat;
+  const reasonText = window.rootI18n?.reasonLabel ? window.rootI18n.reasonLabel(reason) : reason;
+  const sharedLbl = window.rootI18n?.t ? window.rootI18n.t('shared_tag', 'Shared') : 'Shared';
   return `<article class="card fv-card" data-vid-id="${esc(ytId)}" data-vid-cat="${esc(cat)}" data-vid-tags="${esc((v.tags || []).join(','))}">
     ${youtubeCard(url, v.title)}
     <div class="fv-body">
-      ${reason ? `<div class="fv-reason">${icon('award')}<span>${esc(reason)}</span></div>` : ''}
+      ${reason ? `<div class="fv-reason">${icon('award')}<span>${esc(reasonText)}</span></div>` : ''}
       <div class="row spread" style="gap:.35rem;flex-wrap:nowrap">
         <div class="row" style="gap:.3rem;min-width:0">
-          <span class="tag">${esc(cat)}</span>
+          <span class="tag">${esc(catLbl)}</span>
           ${v.language === 'ml' ? '<span class="tag blue">ML</span>' : ''}
-          ${v.source === 'user' ? '<span class="tag amber">Shared</span>' : ''}
+          ${v.source === 'user' ? `<span class="tag amber">${esc(sharedLbl)}</span>` : ''}
         </div>
         <span class="muted small" style="white-space:nowrap">${formatViews(v.views)}</span>
       </div>
@@ -1342,6 +1349,8 @@ function postCard(p) {
   const yt = p.youtubeUrl || (p.youtubeId ? `https://www.youtube.com/watch?v=${p.youtubeId}` : '');
   const video = yt ? youtubeCard(yt, p.text || 'root video update')
     : p.video ? `<div class="post-video-wrap"><video class="post-video" src="${esc(p.video)}" muted loop playsinline preload="metadata" controls></video></div>` : '';
+  const showPostMl = Boolean(p.text_ml && window.rootI18n?.getLang() === 'ml');
+  const postText = showPostMl ? p.text_ml : p.text;
   return `<article class="card post ${isOfficial ? 'official' : ''}" id="post-${p.id}" data-id="${p.id}">
     <header class="post-head">${avatar(p.author)}
       <div class="ph-main"><div class="ph-name">${nameLine(p.author)}${roleBadge(p.author)}</div>
@@ -1356,7 +1365,7 @@ function postCard(p) {
       <button class="icon-btn" data-share="${p.id}" aria-label="Share post">${icon('share')}</button>
       <span class="likes small" data-likes="${p.id}">${p.likes ? `<b>${p.likes}</b> like${p.likes === 1 ? '' : 's'}` : ''}</span>
       <button class="icon-btn save ${p.bookmarked ? 'on' : ''}" data-save="${p.id}" aria-pressed="${Boolean(p.bookmarked)}" aria-label="Save post">${icon('bookmark')}</button></div>
-    ${p.text ? `<p class="caption clamp"${ml(p.text)}><a class="who" href="#/farmer/${esc(p.author.id)}"${ml(p.author.name)}>${esc(p.author.name)}</a> ${esc(p.text)}</p><button class="more" hidden>more</button>` : ''}
+    ${p.text ? `<p class="caption clamp" data-post-txt data-en-text="${esc(p.text)}" data-ml-text="${esc(p.text_ml || p.text)}"${ml(postText)}><a class="who" href="#/farmer/${esc(p.author.id)}"${ml(p.author.name)}>${esc(p.author.name)}</a> <span class="cap-body">${esc(postText)}</span></p><button class="more" hidden>more</button>${p.text_ml ? `<button type="button" class="lang-swap-link" style="margin:0 1rem .25rem" data-post-swap="1" data-post-state="${showPostMl ? 'ml' : 'en'}">${showPostMl ? 'Show English' : 'മലയാളം കാണുക'}</button>` : ''}` : ''}
     ${p.tags?.length ? `<div class="row tags" style="padding:0 1rem .25rem">${p.tags.map((t) => `<button type="button" class="tag grey link" data-tag="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
     <div class="comments-mini">${p.commentCount > p.comments.length ? `<button class="link muted small" data-comments="${p.id}">View all ${p.commentCount} comments</button>` : ''}
       ${p.comments.map((c) => `<p class="cm"${ml(c.text)}><a class="who" href="#/farmer/${esc(c.author.id)}"${ml(c.author.name)}>${esc(c.author.name)}</a> ${esc(c.text)}</p>`).join('')}
@@ -1402,7 +1411,21 @@ function bindPosts(container, posts, { onTag } = {}) {
       const del = t.closest('[data-del-post]');
       if (del && confirm('Delete this post?')) { await api(`/posts/${del.dataset.delPost}`, { method: 'DELETE' }); container.querySelector(`#post-${del.dataset.delPost}`)?.remove(); toast('Post deleted'); return; }
       const more = t.closest('.more');
-      if (more) { more.previousElementSibling.classList.remove('clamp'); more.hidden = true; }
+      if (more) { more.previousElementSibling.classList.remove('clamp'); more.hidden = true; return; }
+      const pSwap = t.closest('[data-post-swap]');
+      if (pSwap) {
+        const art = pSwap.closest('article');
+        const cap = art?.querySelector('[data-post-txt]');
+        const bodySpan = cap?.querySelector('.cap-body');
+        const next = pSwap.dataset.postState === 'ml' ? 'en' : 'ml';
+        pSwap.dataset.postState = next;
+        pSwap.textContent = next === 'ml' ? 'Show English' : 'മലയാളം കാണുക';
+        if (cap && bodySpan) {
+          bodySpan.textContent = next === 'ml' ? cap.dataset.mlText : cap.dataset.enText;
+          cap.lang = next;
+        }
+        return;
+      }
     } catch (err) { toast(err.message, true); }
   });
   let lastTap = 0;
@@ -1532,7 +1555,9 @@ function composeSheet(onDone, { defaultMode } = {}) {
       <form class="form section" id="postf" novalidate>
         <div class="cm-err" id="postf-err" role="alert" hidden></div>
         <div class="seg" role="radiogroup" aria-label="Post type">${Object.entries(types).map(([k, [l, , ico]], i) => `<label><input type="radio" name="type" value="${k}" ${(officer ? k === 'official' : i === 0) ? 'checked' : ''}><span>${icon(ico)}${l}</span></label>`).join('')}</div>
-        <textarea name="text" maxlength="2200" placeholder="Share a crop update, seed poster, or method… · കൃഷിയിടത്തിലെ വിശേഷങ്ങൾ…" aria-label="Post text" style="min-height:110px"></textarea>
+        ${window.rootI18n
+          ? window.rootI18n.bilingualInputHtml({ label: 'Post text', name: 'text', mlName: 'text_ml', placeholder: 'Share a crop update, seed poster, or method…', maxlength: 2200, textarea: true })
+          : '<textarea name="text" maxlength="2200" placeholder="Share a crop update, seed poster, or method… · കൃഷിയിടത്തിലെ വിശേഷങ്ങൾ…" aria-label="Post text" style="min-height:110px"></textarea>'}
         <div><label for="ptags">Tags <span class="muted">(optional, comma separated)</span></label><input id="ptags" name="tags" placeholder="e.g. paddy, organic, subsidy"></div>
         ${officer ? '<label class="check"><input type="checkbox" name="pinned" checked> Pin official update to top of Home</label>' : ''}
         ${allowPhotos ? pickerHtml(4, 'Add photos') : '<p class="muted small" style="margin:0">Tip: switch to <b>YouTube Link</b> or <b>Upload Video</b> above to share videos on Home.</p>'}
@@ -1601,6 +1626,7 @@ function composeSheet(onDone, { defaultMode } = {}) {
   // Post form
   const pf = $('#postf');
   if (pf) {
+    window.rootI18n?.bindAllBilingualGroups(pf);
     const errEl = $('#postf-err');
     const pickerEl = pf.querySelector('.picker');
     const picker = pickerEl ? photoPicker(pickerEl, { max: 4 }) : null;
@@ -1609,6 +1635,7 @@ function composeSheet(onDone, { defaultMode } = {}) {
       e.preventDefault();
       showErr(errEl, '');
       const text = pf.text.value;
+      const text_ml = pf.text_ml ? pf.text_ml.value.trim() : '';
       if (!text.trim() && !(picker?.count())) return showErr(errEl, 'Write something or add a photo before posting.');
       const btn = pf.querySelector('[type=submit]');
       setBusy(btn, true, picker?.count() ? 'Uploading photos…' : 'Posting…');
@@ -1616,7 +1643,7 @@ function composeSheet(onDone, { defaultMode } = {}) {
         const up = picker ? await picker.upload() : { photos: [] };
         const res = await api('/posts', {
           method: 'POST',
-          body: { type: pf.type.value, text, tags: pf.tags.value, pinned: Boolean(pf.pinned?.checked), photos: up.photos },
+          body: { type: pf.type.value, text, text_ml, tags: pf.tags.value, pinned: Boolean(pf.pinned?.checked), photos: up.photos },
         });
         closeModal();
         toast('Posted to Feeds');

@@ -159,7 +159,7 @@ async function api(path, { method = 'GET', body } = {}) {
     throw new Error(navigator.onLine ? 'Could not reach the server' : 'You are offline');
   }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && state.token && !['/login', '/auth/login', '/auth/switch', '/auth/sync-accounts'].includes(path)) {
+  if (res.status === 401 && state.token && !['/login', '/auth/login', '/logout', '/auth/logout', '/auth/switch', '/auth/sync-accounts', '/auth/forgot-password', '/auth/reset-password'].includes(path)) {
     logout(false, { forget: false });
   }
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
@@ -470,14 +470,50 @@ async function refreshCommunity() {
   try { state.community = await api('/community/summary'); } catch { /* keep last */ }
 }
 
-async function logout(redirect = true, { forget = true, autoSwitch = false } = {}) {
+async function revokeSessionRemote(accessToken, refreshToken = '') {
+  if (!accessToken && !refreshToken) return;
+  try {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+      },
+      body: JSON.stringify({ accessToken: accessToken || '', refreshToken: refreshToken || '' }),
+    });
+  } catch { /* offline: still remove locally */ }
+}
+
+async function logout(redirect = true, { forget = true, autoSwitch = true, openSignInIfEmpty = false } = {}) {
   const cur = state.user;
-  if (forget && cur) removeSavedAccount(cur.email || cur.id);
-  const nextAcc = autoSwitch ? getSavedAccounts().find((a) => !a.expired) || getSavedAccounts()[0] : null;
-  if (nextAcc) {
-    const ok = await switchToSavedAccount(nextAcc, { silentOnFail: true });
-    if (ok) return;
+  const curEmail = cur?.email || '';
+  const curToken = state.token || localStorage.getItem('token') || sessionStorage.getItem('token') || '';
+  const curRefresh = localStorage.getItem('refreshToken') || '';
+
+  // Revoke only this account's active session token (never other saved accounts).
+  if (curToken) await revokeSessionRemote(curToken, curRefresh);
+
+  if (forget && cur) {
+    removeSavedAccount(cur.email || cur.id);
   }
+
+  // Smart auto-switch to the next valid saved account if one remains.
+  if (autoSwitch) {
+    const candidates = getSavedAccounts().filter((a) => !isSameAccount(a, cur));
+    const ordered = [...candidates.filter((a) => !a.expired), ...candidates.filter((a) => a.expired)];
+    for (const nextAcc of ordered) {
+      const ok = await switchToSavedAccount(nextAcc, { silentOnFail: true, silentToast: true, targetHash: '#/feeds' });
+      if (ok && state.user) {
+        const msg = i18n()?.getLang() === 'ml'
+          ? `${curEmail || 'Account'} ${t('signed_out_of', 'Signed out of')} · ${state.user.name} ${t('switched_to', 'Switched to')}.`
+          : `${t('signed_out_of', 'Signed out of')} ${curEmail || 'account'}. ${t('switched_to', 'Switched to')} ${state.user.name}.`;
+        toast(msg);
+        return;
+      }
+    }
+  }
+
+  // No other valid saved account remains — clear only active session keys (not localStorage.clear()).
   localStorage.removeItem('token');
   localStorage.removeItem('refreshToken');
   localStorage.removeItem('user');
@@ -488,41 +524,94 @@ async function logout(redirect = true, { forget = true, autoSwitch = false } = {
   if (redirect) location.hash = '#/feeds';
   renderChrome();
   renderRightRail((location.hash.replace(/^#\/?/, '').split('/')[0] || 'feeds') === 'feeds');
+  if (openSignInIfEmpty) openAuthModal({ authTab: 'login' });
+}
+
+async function logoutAllAccounts() {
+  const all = getSavedAccounts();
+  const curToken = state.token || localStorage.getItem('token') || sessionStorage.getItem('token') || '';
+  const curRefresh = localStorage.getItem('refreshToken') || '';
+  const tasks = [];
+  if (curToken) tasks.push(revokeSessionRemote(curToken, curRefresh));
+  for (const acc of all) {
+    if (acc.accessToken && acc.accessToken !== curToken) {
+      tasks.push(revokeSessionRemote(acc.accessToken, acc.refreshToken || ''));
+    }
+  }
+  await Promise.allSettled(tasks);
+  localStorage.removeItem('root_saved_accounts');
+  localStorage.removeItem('token');
+  localStorage.removeItem('refreshToken');
+  localStorage.removeItem('user');
+  sessionStorage.removeItem('token');
+  sessionStorage.removeItem('user');
+  state.token = null; state.user = null; state.unread = 0;
+  state.community = { unread: 0, pending: 0, attention: 0 };
+  location.hash = '#/feeds';
+  renderChrome();
+  renderRightRail(true);
+  toast(t('sign_out_all', 'Signed out of all accounts'));
+  openAuthModal({ authTab: 'login' });
 }
 
 // ---------------- chrome (sidebar on desktop + topbar & bottom tabs on mobile) ----------------
+const i18n = () => (typeof window !== 'undefined' ? window.rootI18n : null);
+const t = (k, fb = '') => {
+  try { return i18n()?.t?.(k, fb) ?? (fb || k); } catch { return fb || k; }
+};
+const locFmt = (sub, dist) => {
+  try { return i18n()?.locJoin ? i18n().locJoin(sub, dist) : [sub, dist].filter(Boolean).join(', '); }
+  catch { return [sub, dist].filter(Boolean).join(', '); }
+};
+const biPick = (obj, field, fbField = '') => {
+  try { return i18n()?.pickText ? i18n().pickText(obj, field, fbField) : (obj?.[field] || (fbField ? obj?.[fbField] : '') || ''); }
+  catch { return obj?.[field] || (fbField ? obj?.[fbField] : '') || ''; }
+};
+const bindLangToggle = (el) => {
+  if (!el) return;
+  el.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-set-lang]');
+    if (!b) return;
+    i18n()?.setLang(b.dataset.setLang);
+  });
+};
+window.addEventListener('root-lang-change', () => {
+  renderChrome();
+  route();
+});
+
 function mobileNavItems() {
   const u = state.user;
   const items = [
-    ['feeds', 'feed', 'Home'],
-    ['market', 'market', 'Market'],
-    ['community', 'forum', 'Community', state.community.attention || 0],
+    ['feeds', 'feed', t('home', 'Home')],
+    ['market', 'market', t('market', 'Market')],
+    ['community', 'forum', t('community', 'Community'), state.community.attention || 0],
   ];
   if (isAdminUser(u)) items.push(['admin', 'code', 'Admin']);
   else if (isOfficerUser(u)) items.push(['inbox', 'office', 'Portal']);
-  else if (u) items.push(['hub', 'work', 'My Hub']);
-  else items.push(['knowledge', 'knowledge', 'Learn']);
-  items.push(u ? ['account', 'account', 'Profile'] : ['login', 'account', 'Sign in']);
+  else if (u) items.push(['hub', 'work', t('hub', 'My Hub')]);
+  else items.push(['knowledge', 'knowledge', t('learn', 'Learn')]);
+  items.push(u ? ['account', 'account', t('profile', 'Profile')] : ['login', 'account', t('signin_join', 'Sign in')]);
   return items;
 }
 
 function desktopNavItems() {
   const u = state.user;
   const items = [
-    ['feeds', 'feed', 'Home'],
-    ['market', 'market', 'Marketplace'],
-    ['community', 'forum', 'Community', state.community.attention || 0],
-    ['knowledge', 'knowledge', 'Learn Hub'],
-    ['__create', 'create', 'Create Post', 0, 'nav-create'],
+    ['feeds', 'feed', t('home', 'Home')],
+    ['market', 'market', t('market', 'Marketplace')],
+    ['community', 'forum', t('community', 'Community'), state.community.attention || 0],
+    ['knowledge', 'knowledge', t('learn', 'Learn Hub')],
+    ['__create', 'create', t('create_post', 'Create Post'), 0, 'nav-create'],
   ];
-  if (isOfficerUser(u)) items.push(['inbox', 'office', 'Krishi Bhavan Dashboard', state.unread]);
-  else if (u) items.push(['inbox', 'bell', 'Notifications', state.unread]);
+  if (isOfficerUser(u)) items.push(['inbox', 'office', t('kb_dashboard', 'Krishi Bhavan Dashboard'), state.unread]);
+  else if (u) items.push(['inbox', 'bell', t('notifications', 'Notifications'), state.unread]);
   if (u && !isAdminUser(u) && !isOfficerUser(u)) {
-    items.push(['hub', 'work', 'Seller & Work Hub']);
-    items.push(['orders', 'orders', 'My Orders']);
+    items.push(['hub', 'work', t('hub', 'Seller & Work Hub')]);
+    items.push(['orders', 'orders', t('orders', 'My Orders')]);
   }
-  if (isAdminUser(u)) items.push(['admin', 'code', 'Admin Control Panel']);
-  items.push([u ? 'account' : 'login', 'account', u ? 'Profile' : 'Sign in / Join']);
+  if (isAdminUser(u)) items.push(['admin', 'code', t('admin_panel', 'Admin Control Panel')]);
+  items.push([u ? 'account' : 'login', 'account', u ? t('profile', 'Profile') : t('signin_join', 'Sign in / Join')]);
   return items;
 }
 
@@ -536,7 +625,7 @@ function savedAvatarHtml(acc) {
   return `<span class="avatar acct-av" aria-hidden="true"${ml(acc.name)}>${esc(initial(acc.name || acc.email))}</span>`;
 }
 
-async function switchToSavedAccount(acc, { setErr, setBusy, silentOnFail = false } = {}) {
+async function switchToSavedAccount(acc, { setErr, setBusy, silentOnFail = false, silentToast = false, targetHash = '' } = {}) {
   setBusy?.(true);
   setErr?.('');
   try {
@@ -585,9 +674,9 @@ async function switchToSavedAccount(acc, { setErr, setBusy, silentOnFail = false
     await refreshUser();
     try { state.meta = await api('/meta'); } catch {}
     closeModal();
-    renderChrome();
-    route();
-    toast(`Switched to ${data.user.name}`);
+    if (targetHash && location.hash !== targetHash) location.hash = targetHash;
+    else { renderChrome(); route(); }
+    if (!silentToast) toast(`${t('switched_to', 'Switched to')} ${data.user.name}`);
     return true;
   } catch {
     setBusy?.(false);
@@ -638,8 +727,9 @@ function openSwitchAccountsModal() {
       <button type="button" class="btn block acct-add-primary" id="sw-add-acct">
         ${icon('plus')}<span>Add account</span>
       </button>
-      <div class="acct-switch-foot">
-        ${state.user ? `<button type="button" class="acct-signout-link" id="sw-logout">Sign out of ${esc(state.user.email)}</button>` : ''}
+      <div class="acct-switch-foot" style="display:grid;gap:.35rem;justify-items:center">
+        ${state.user ? `<button type="button" class="acct-signout-link" id="sw-logout">${esc(t('sign_out', 'Sign out'))} (${esc(state.user.email)})</button>` : ''}
+        ${initialSaved.length > 1 ? `<button type="button" class="acct-signout-link" id="sw-logout-all" style="color:var(--red)">${esc(t('sign_out_all', 'Sign out of all accounts'))}</button>` : ''}
       </div>
     </div>`, { close: false });
 
@@ -674,8 +764,12 @@ function openSwitchAccountsModal() {
   $('#sw-add-acct')?.addEventListener('click', () => openAuthModal({ fromSwitcher: true }));
   $('#sw-logout')?.addEventListener('click', async () => {
     closeModal();
-    await logout(true, { forget: true, autoSwitch: true });
-    if (!state.user) openAuthModal({ authTab: 'login' });
+    await logout(true, { forget: true, autoSwitch: true, openSignInIfEmpty: true });
+  });
+  $('#sw-logout-all')?.addEventListener('click', async () => {
+    if (!confirm(t('confirm_sign_out_all', 'Sign out of all saved accounts on this device?'))) return;
+    closeModal();
+    await logoutAllAccounts();
   });
 
   listEl?.addEventListener('click', async (e) => {
@@ -723,9 +817,18 @@ function openAuthModal({ fromSwitcher = false, prefillEmail = '', notice = '', a
     <div id="am-err" class="cm-err section" role="alert" ${notice ? '' : 'hidden'}>${esc(notice || '')}</div>
 
     <form class="form section" id="am-login" novalidate ${authTab === 'register' ? 'hidden' : ''}>
-      <div><label for="am-email">Email</label><input id="am-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com" value="${esc(prefillEmail)}"></div>
-      <div><label for="am-pw">Password</label><input id="am-pw" name="password" type="password" required autocomplete="current-password" placeholder="Enter your password"></div>
-      <button class="btn block" type="submit">Sign In</button>
+      <div><label for="am-email">${esc(t('email_lbl', 'Email'))}</label><input id="am-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com" value="${esc(prefillEmail)}"></div>
+      <div class="field">
+        <label for="am-pw">${esc(t('password_lbl', 'Password'))}</label>
+        <div class="field-wrap">
+          <input id="am-pw" name="password" class="has-toggle" style="padding-left:.85rem" type="password" required autocomplete="current-password" placeholder="Enter your password">
+          <button type="button" class="pw-toggle" data-pw-toggle="am-pw" aria-label="${esc(t('show_password', 'Show password'))}">${icon('show')}</button>
+        </div>
+      </div>
+      <div class="am-forgot-row">
+        <button type="button" class="auth-forgot" id="am-forgot-btn">${esc(t('forgot_password', 'Forgot password?'))}</button>
+      </div>
+      <button class="btn block" type="submit">${esc(t('signin_btn', 'Sign In'))}</button>
       <details class="auth-demo">
         <summary>Demo Accounts (local testing)</summary>
         <div class="role-grid" style="margin-top:.5rem">
@@ -736,10 +839,27 @@ function openAuthModal({ fromSwitcher = false, prefillEmail = '', notice = '', a
       </details>
     </form>
 
+    <div id="am-reset-host" class="section" hidden></div>
+
     <form class="form section" id="am-register" novalidate ${authTab === 'register' ? '' : 'hidden'}>
       <div><label for="am-rname">Full Name</label><input id="am-rname" name="name" required maxlength="80" placeholder="e.g. Ravi Menon"></div>
-      <div><label for="am-remail">Email</label><input id="am-remail" name="email" type="email" required placeholder="you@example.com"></div>
-      <div><label for="am-rpw">Password</label><input id="am-rpw" name="password" type="password" minlength="6" required placeholder="Min. 6 characters"></div>
+      <div><label for="am-remail">${esc(t('email_lbl', 'Email'))}</label><input id="am-remail" name="email" type="email" required placeholder="you@example.com"></div>
+      <div class="field">
+        <label for="am-rpw">${esc(t('password_lbl', 'Password'))}</label>
+        <div class="field-wrap">
+          <input id="am-rpw" name="password" class="has-toggle" style="padding-left:.85rem" type="password" minlength="6" autocomplete="new-password" required placeholder="Min. 6 characters">
+          <button type="button" class="pw-toggle" data-pw-toggle="am-rpw" aria-label="${esc(t('show_password', 'Show password'))}">${icon('show')}</button>
+        </div>
+        <span class="field-err" id="am-rpw-err" role="alert"></span>
+      </div>
+      <div class="field">
+        <label for="am-rcpw">${esc(t('confirm_password', 'Confirm Password'))}</label>
+        <div class="field-wrap">
+          <input id="am-rcpw" name="confirmPassword" class="has-toggle" style="padding-left:.85rem" type="password" minlength="6" autocomplete="new-password" required placeholder="${esc(t('confirm_password', 'Confirm Password'))}">
+          <button type="button" class="pw-toggle" data-pw-toggle="am-rcpw" aria-label="${esc(t('show_password', 'Show password'))}">${icon('show')}</button>
+        </div>
+        <span class="field-err" id="am-rcpw-err" role="alert"></span>
+      </div>
       <div class="two">
         <div><label for="am-dist">District</label><select id="am-dist" name="district" required></select></div>
         <div><label for="am-panch">Sub-District / Panchayath</label><select id="am-panch" name="panchayath" disabled><option value="">Select district first</option></select></div>
@@ -750,10 +870,43 @@ function openAuthModal({ fromSwitcher = false, prefillEmail = '', notice = '', a
 
   const errEl = $('#am-err');
   const setErr = (m) => { errEl.textContent = m; errEl.hidden = !m; };
+  bindPasswordToggles($('#am-wrap'));
   window.bindDistrictPair?.($('#am-dist'), $('#am-panch'), { extraDistricts: state.meta.districts || [] });
   $('#am-x')?.addEventListener('click', closeModal);
   $('#am-back')?.addEventListener('click', () => openSwitchAccountsModal());
   if (prefillEmail) setTimeout(() => $('#am-pw')?.focus(), 40);
+
+  const showLoginView = (emailToFill = '') => {
+    $('#am-tabs').hidden = false;
+    $('#am-login').hidden = false;
+    $('#am-register').hidden = true;
+    $('#am-reset-host').hidden = true;
+    $('#am-reset-host').innerHTML = '';
+    [...$('#am-tabs').children].forEach((x) => x.classList.toggle('active', x.dataset.am === 'login'));
+    if (emailToFill && $('#am-email')) {
+      $('#am-email').value = emailToFill;
+      setTimeout(() => $('#am-pw')?.focus(), 40);
+    }
+    setErr('');
+  };
+
+  $('#am-forgot-btn')?.addEventListener('click', () => {
+    const typed = $('#am-email')?.value.trim() || prefillEmail || '';
+    $('#am-tabs').hidden = true;
+    $('#am-login').hidden = true;
+    $('#am-register').hidden = true;
+    const host = $('#am-reset-host');
+    host.hidden = false;
+    setErr('');
+    mountResetPasswordFlow(host, {
+      prefillEmail: typed,
+      onBack: () => showLoginView(typed),
+      onSuccessDone: (resetEmail) => {
+        showLoginView(resetEmail);
+        toast(t('pw_updated_ok', 'Password updated! You can now sign in.'));
+      },
+    });
+  });
 
   $('#am-tabs')?.addEventListener('click', (e) => {
     const b = e.target.closest('[data-am]'); if (!b) return;
@@ -761,6 +914,7 @@ function openAuthModal({ fromSwitcher = false, prefillEmail = '', notice = '', a
     [...$('#am-tabs').children].forEach((x) => x.classList.toggle('active', x === b));
     $('#am-login').hidden = isReg;
     $('#am-register').hidden = !isReg;
+    $('#am-reset-host').hidden = true;
     setErr('');
   });
 
@@ -776,13 +930,31 @@ function openAuthModal({ fromSwitcher = false, prefillEmail = '', notice = '', a
   $('#am-register')?.addEventListener('submit', async (e) => {
     e.preventDefault(); setErr('');
     const f = e.target;
-    if (!f.name.value.trim() || !f.email.value.trim() || f.password.value.length < 6 || !f.district.value) {
+    const pwErrEl = $('#am-rpw-err');
+    const cpwErrEl = $('#am-rcpw-err');
+    if (pwErrEl) pwErrEl.textContent = '';
+    if (cpwErrEl) cpwErrEl.textContent = '';
+    const pw = f.password.value;
+    const cpw = f.confirmPassword.value;
+    if (!f.name.value.trim() || !f.email.value.trim() || !f.district.value) {
       return setErr('Fill in your name, email, password (6+ chars), and District.');
+    }
+    if (pw.length < 6) {
+      const m = t('pw_min6', 'Password must be at least 6 characters.');
+      if (pwErrEl) pwErrEl.textContent = m;
+      f.password.focus();
+      return;
+    }
+    if (pw !== cpw) {
+      const m = t('pw_mismatch', 'Passwords do not match');
+      if (cpwErrEl) cpwErrEl.textContent = m;
+      f.confirmPassword.focus();
+      return;
     }
     try {
       const res = await api('/register', {
         method: 'POST',
-        body: { role: 'user', name: f.name.value.trim(), email: f.email.value.trim(), password: f.password.value, district: f.district.value, panchayath: f.panchayath.value },
+        body: { role: 'user', name: f.name.value.trim(), email: f.email.value.trim(), password: pw, district: f.district.value, panchayath: f.panchayath.value },
       });
       closeModal(); await authDone(res);
     } catch (err) { setErr(err.message); }
@@ -897,19 +1069,29 @@ function renderChrome() {
     if (['feeds', 'account', 'farmer'].includes(cur)) route();
   }));
 
+  const langSlot = $('#sidebar-lang-slot');
+  if (langSlot && i18n()) {
+    document.body.classList.toggle('lang-ml', i18n().getLang() === 'ml');
+    langSlot.innerHTML = i18n().langToggleHtml('side-lang-toggle');
+    bindLangToggle(langSlot.querySelector('#side-lang-toggle'));
+  }
+  const sq = $('#sidebar-q'), mq = $('#mobile-q');
+  if (sq) sq.placeholder = t('search_placeholder', 'Search posts, crops, farmers...');
+  if (mq) mq.placeholder = t('search_placeholder', 'Search posts, crops, farmers...');
+
   const sf = $('#sidebar-footer');
   if (u) {
     const roleName = ROLE_LABEL[u.role] || u.role;
     sf.innerHTML = `<a class="user-pill" href="#/account" title="${esc(u.name)}">${avatar(u, 'sm')}
       <span class="user-pill-info"><span class="user-pill-name"${ml(u.name)}>${esc(u.name)}</span>
-        <span class="user-pill-meta">${esc(roleName)} · ${esc(u.district)}</span></span>${icon('chevron')}</a>
-      <button type="button" class="btn secondary small block" id="side-switch">${icon('account')}<span>Account / Sign In</span></button>
+        <span class="user-pill-meta">${esc(roleName)} · ${esc(locFmt('', u.district))}</span></span>${icon('chevron')}</a>
+      <button type="button" class="btn secondary small block" id="side-switch">${icon('account')}<span>${esc(t('account_signin', 'Account / Sign In'))}</span></button>
       ${state.installEvent ? `<button class="btn secondary small block" id="side-install">${icon('install')}Install App</button>` : ''}`;
     $('#side-switch')?.addEventListener('click', () => openSwitchAccountsModal());
     $('#side-install')?.addEventListener('click', promptInstall);
   } else {
-    sf.innerHTML = `<a class="btn small block" href="#/login">Sign in / Join root</a>
-      <button type="button" class="btn secondary small block" id="side-switch">${icon('account')}<span>Account / Sign In</span></button>
+    sf.innerHTML = `<a class="btn small block" href="#/login">${esc(t('signin_join', 'Sign in / Join root'))}</a>
+      <button type="button" class="btn secondary small block" id="side-switch">${icon('account')}<span>${esc(t('account_signin', 'Account / Sign In'))}</span></button>
       ${state.installEvent ? `<button class="btn secondary small block" id="side-install">${icon('install')}Install App</button>` : ''}`;
     $('#side-switch')?.addEventListener('click', () => openAuthModal());
     $('#side-install')?.addEventListener('click', promptInstall);
@@ -921,7 +1103,7 @@ function renderChrome() {
     pill.hidden = !showPill;
     if (showPill) {
       const cnt = state.community.attention || 0;
-      pill.innerHTML = `${icon('message')}<span>Messages</span>${cnt ? `<span class="count">${cnt}</span>` : ''}`;
+      pill.innerHTML = `${icon('message')}<span>${esc(t('messages', 'Messages'))}</span>${cnt ? `<span class="count">${cnt}</span>` : ''}`;
     }
   }
 }
@@ -932,41 +1114,54 @@ let view = $('#view');
 const views = {
   ...communityViews,
 
-  async market() {
+  async market(arg = '') {
+    // Dedicated full-page Amazon/Flipkart-style Product Detail Page (#/market/:id)
+    if (arg && arg !== 'farmland') {
+      await renderProductDetailPage(arg);
+      return;
+    }
+
     const cats = ['Fruits', 'Vegetables', 'Grains', 'Seeds', 'Agri-Rentals'];
-    let cat = '', seedsCorner = false, district = '', subDistrict = '', sort = 'newest';
-    const isSeller = Boolean(state.user);
+    let cat = '', seedsCorner = false, farmlandMode = arg === 'farmland', landType = '', district = '', subDistrict = '', sort = 'newest';
     const loadedMap = new Map();
+    const landMap = new Map();
     view.innerHTML = `
       <section class="hero market-hero">
         <div class="row spread" style="align-items:flex-start;gap:.75rem;flex-wrap:wrap">
           <div>
-            <h1 class="mkt-hero-title">${icon('market')}<span>Direct-to-Farmer Marketplace</span></h1>
-            <p>Fresh produce, native seeds, and agri-rentals with transparent escrow &amp; COD.</p>
+            <h1 class="mkt-hero-title">${icon('market')}<span>${esc(t('market_title', 'Direct-to-Farmer Marketplace'))}</span></h1>
+            <p>${esc(t('market_sub', 'Fresh produce, native seeds, agri-rentals, and farmland lease opportunities.'))}</p>
           </div>
           <div class="row" style="gap:.45rem;flex-wrap:wrap">
-            <button type="button" class="btn secondary small mkt-sell-btn" id="mkt-add-prod">${icon('plus')}Sell Product</button>
+            <button type="button" class="btn secondary small mkt-sell-btn" id="mkt-add-land">${icon('pin')}${esc(t('post_land', 'Post Land / Request'))}</button>
+            <button type="button" class="btn secondary small mkt-sell-btn" id="mkt-add-prod">${icon('plus')}${esc(t('sell_product', 'Sell Product'))}</button>
             <button type="button" class="btn small cart-pill-btn" id="cart-btn" aria-label="Open shopping cart">
-              ${icon('cart')}<span>Cart</span><span class="cart-badge" id="cart-badge" hidden>0</span>
+              ${icon('cart')}<span>${esc(t('cart', 'Cart'))}</span><span class="cart-badge" id="cart-badge" hidden>0</span>
             </button>
           </div>
         </div>
-        <div class="trust"><span>${icon('shield')}${online() ? 'Razorpay test-mode escrow' : 'Escrow &amp; COD'}</span><a href="#/ledger">${icon('ledger')}Blockchain-verified</a><a href="#/orders">${icon('orders')}My Orders</a></div>
+        <div class="trust"><span>${icon('shield')}${online() ? 'Razorpay test-mode escrow' : 'Escrow &amp; COD'}</span><a href="#/ledger">${icon('ledger')}Blockchain-verified</a><a href="#/orders">${icon('orders')}${esc(t('orders', 'My Orders'))}</a></div>
       </section>
-      <div class="section search">${icon('search')}<input id="q" type="search" placeholder="Search fruits, vegetables, seeds, tractors, or farmer…" aria-label="Search marketplace"></div>
+      <div class="section search">${icon('search')}<input id="q" type="search" placeholder="${farmlandMode ? esc(t('farmland_lease', 'Farmland / Lease')) + '…' : esc(t('market_search', 'Search fruits, vegetables, seeds, tractors, or farmer…'))}" aria-label="Search marketplace"></div>
       <div class="filter-bar market-filters">
         <select id="mdist" aria-label="Filter by district"></select>
         <select id="msdist" aria-label="Filter by sub-district"></select>
-        <select id="msort" aria-label="Sort listings">
-          <option value="newest">Sort: Newest</option>
-          <option value="price_asc">Price: Low to High</option>
-          <option value="price_desc">Price: High to Low</option>
+        <select id="msort" aria-label="Sort listings" ${farmlandMode ? 'hidden' : ''}>
+          <option value="newest">${esc(t('sort_newest', 'Sort: Newest'))}</option>
+          <option value="price_asc">${esc(t('price_low', 'Price: Low to High'))}</option>
+          <option value="price_desc">${esc(t('price_high', 'Price: High to Low'))}</option>
+        </select>
+        <select id="mlandtype" aria-label="Farmland post type" ${farmlandMode ? '' : 'hidden'}>
+          <option value="">${esc(t('all', 'All'))}</option>
+          <option value="offer">${esc(t('land_available', 'Land Available'))}</option>
+          <option value="request">${esc(t('need_land', 'Need Land'))}</option>
         </select>
       </div>
       <div class="chips" id="cats" role="tablist">
-        <button data-cat="" class="active">All</button>
-        ${cats.map((c) => `<button data-cat="${esc(c)}">${c === 'Seeds' ? icon('seed') : c === 'Agri-Rentals' ? icon('work') : ''}${c}</button>`).join('')}
-        <button data-seeds="1">${icon('award')}Seed Sellers Corner</button>
+        <button data-cat="" class="${!farmlandMode ? 'active' : ''}">${esc(t('all', 'All'))}</button>
+        ${cats.map((c) => `<button data-cat="${esc(c)}">${c === 'Seeds' ? icon('seed') : c === 'Agri-Rentals' ? icon('work') : ''}${esc(i18n()?.catLabel(c) || c)}</button>`).join('')}
+        <button data-seeds="1">${icon('award')}${esc(t('seeds_corner', 'Seed Sellers Corner'))}</button>
+        <button data-farmland="1" class="${farmlandMode ? 'active' : ''}">${icon('pin')}${esc(t('farmland_lease', 'Farmland / Lease'))}</button>
       </div>
       <div id="mkt-region-note" class="card region-note section" hidden></div>
       <div id="products" class="grid mkt-grid section"></div>
@@ -980,8 +1175,54 @@ const views = {
       if (!state.user) return openAuthModal({ authTab: 'login', notice: 'Sign in to list a product on the Marketplace.' });
       addProductModal(() => load());
     });
+    $('#mkt-add-land')?.addEventListener('click', () => {
+      if (!state.user) return openAuthModal({ authTab: 'login', notice: 'Sign in to post farmland or a land request.' });
+      openFarmlandModal(() => {
+        if (!farmlandMode) {
+          farmlandMode = true;
+          $('#msort').hidden = true;
+          $('#mlandtype').hidden = false;
+          [...$('#cats').children].forEach((x) => x.classList.toggle('active', Boolean(x.dataset.farmland)));
+        }
+        load();
+      });
+    });
+
+    const loadFarmland = async () => {
+      const noteEl = $('#mkt-region-note');
+      const fbWrap = $('#mkt-fallback-wrap');
+      const fbGrid = $('#products-fallback');
+      noteEl.hidden = true;
+      fbWrap.hidden = true;
+      fbGrid.innerHTML = '';
+      const qs = new URLSearchParams({
+        q: $('#q').value,
+        ...(landType && { type: landType }),
+        ...(district && { district }),
+        ...(subDistrict && { panchayath: subDistrict }),
+      });
+      const list = await api('/farmland?' + qs);
+      landMap.clear();
+      list.forEach((f) => landMap.set(f.id, f));
+      const grid = $('#products');
+      grid.className = 'list two-col section';
+      if (list.length) {
+        grid.innerHTML = list.map(farmlandCard).join('');
+      } else {
+        grid.innerHTML = `<div class="empty card" style="grid-column:1/-1">
+          <span class="big">${icon('pin')}</span>
+          <b>${esc(t('no_farmland', 'No farmland lease posts or requests match yet'))}</b>
+          <p class="muted small" style="max-width:340px;margin:.25rem auto .8rem">Have idle farmable land or looking to expand your farm? Post the first listing or request in your area.</p>
+          <button type="button" class="btn small" id="land-empty-cta">${icon('plus')}${esc(t('post_land', 'Post Land / Request'))}</button>
+        </div>`;
+        grid.querySelector('#land-empty-cta')?.addEventListener('click', () => openFarmlandModal(() => load()));
+      }
+    };
 
     const load = async () => {
+      if (farmlandMode) return loadFarmland();
+      const grid = $('#products');
+      grid.className = 'grid mkt-grid section';
       const noteEl = $('#mkt-region-note');
       const fbWrap = $('#mkt-fallback-wrap');
       const fbGrid = $('#products-fallback');
@@ -998,10 +1239,10 @@ const views = {
       fbGrid.innerHTML = '';
 
       if (list.length) {
-        $('#products').innerHTML = list.map(productCard).join('');
+        grid.innerHTML = list.map(productCard).join('');
       } else if (district || subDistrict) {
         const locLabel = [subDistrict, district].filter(Boolean).join(', ');
-        $('#products').innerHTML = '';
+        grid.innerHTML = '';
         noteEl.hidden = false;
         noteEl.innerHTML = `<span>No listings in <b>${esc(locLabel)}</b> yet — showing products available across Kerala below.</span>`;
         const allList = await api('/listings?' + new URLSearchParams({ sort, ...(cat && { category: cat }), ...(seedsCorner && { seedsCorner: '1' }) }));
@@ -1011,7 +1252,7 @@ const views = {
           fbGrid.innerHTML = allList.map(productCard).join('');
         }
       } else {
-        $('#products').innerHTML = `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('market')}</span>No listings match yet.</div>`;
+        grid.innerHTML = `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('market')}</span>${esc(t('no_listings', 'No listings match yet.'))}</div>`;
       }
     };
 
@@ -1024,16 +1265,70 @@ const views = {
         onChange: (dVal, sVal) => { district = dVal; subDistrict = sVal; load(); },
       });
     }
-    let t;
-    $('#q').addEventListener('input', () => { clearTimeout(t); t = setTimeout(load, 220); });
+    let mktSearchTimer;
+    $('#q').addEventListener('input', () => { clearTimeout(mktSearchTimer); mktSearchTimer = setTimeout(load, 220); });
     $('#msort').addEventListener('change', (e) => { sort = e.target.value; load(); });
+    $('#mlandtype').addEventListener('change', (e) => { landType = e.target.value; load(); });
     $('#cats').addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b) return;
-      if (b.dataset.seeds) { seedsCorner = true; cat = ''; } else { seedsCorner = false; cat = b.dataset.cat || ''; }
+      if (b.dataset.farmland) {
+        farmlandMode = true; seedsCorner = false; cat = '';
+      } else if (b.dataset.seeds) {
+        farmlandMode = false; seedsCorner = true; cat = '';
+      } else {
+        farmlandMode = false; seedsCorner = false; cat = b.dataset.cat || '';
+      }
+      $('#msort').hidden = farmlandMode;
+      $('#mlandtype').hidden = !farmlandMode;
+      $('#q').placeholder = farmlandMode ? 'Search farmland, paddy land, irrigation, district…' : 'Search fruits, vegetables, seeds, tractors, or farmer…';
       [...$('#cats').children].forEach((x) => x.classList.toggle('active', x === b));
       load();
     });
-    const onCardClick = (e) => {
+
+    const onCardClick = async (e) => {
+      const swapBtn = e.target.closest('[data-card-swap]');
+      if (swapBtn) {
+        e.stopPropagation();
+        const cardEl = swapBtn.closest('article');
+        const next = swapBtn.dataset.cardState === 'ml' ? 'en' : 'ml';
+        swapBtn.dataset.cardState = next;
+        swapBtn.textContent = next === 'ml' ? t('show_en', 'Show English') : t('show_ml', 'മലയാളം കാണുക');
+        const tEl = cardEl?.querySelector('[data-bi-title]');
+        const dEl = cardEl?.querySelector('[data-bi-desc]');
+        if (tEl) { tEl.textContent = next === 'ml' ? tEl.dataset.mlText : tEl.dataset.enText; tEl.lang = next; }
+        if (dEl) { dEl.textContent = next === 'ml' ? dEl.dataset.mlText : dEl.dataset.enText; dEl.lang = next; }
+        return;
+      }
+      const landChat = e.target.closest('[data-land-chat]');
+      if (landChat) {
+        if (!state.user) return openAuthModal({ authTab: 'login', notice: 'Sign in to discuss farmland terms privately.' });
+        const ownerId = landChat.dataset.landChat;
+        try {
+          await api('/community/conversations', { method: 'POST', body: { userId: ownerId } });
+          location.hash = '#/community/chats';
+        } catch (err) {
+          if (/follow/i.test(err.message)) {
+            try {
+              const res = await api('/community/follow', { method: 'POST', body: { targetUserId: ownerId } });
+              if (res.status === 'accepted' && res.conversation) location.hash = '#/community/chats';
+              else { toast('Follow request sent! Chat unlocks once they accept.'); landChat.disabled = true; landChat.textContent = 'Requested'; }
+            } catch (e2) { toast(e2.message, true); }
+          } else toast(err.message, true);
+        }
+        return;
+      }
+      const landEdit = e.target.closest('[data-land-edit]');
+      if (landEdit) {
+        const post = landMap.get(landEdit.dataset.landEdit);
+        if (post) openFarmlandModal(() => load(), post);
+        return;
+      }
+      const landDel = e.target.closest('[data-land-del]');
+      if (landDel && confirm('Delete this farmland listing permanently?')) {
+        try { await api(`/farmland/${encodeURIComponent(landDel.dataset.landDel)}`, { method: 'DELETE' }); toast('Farmland post deleted'); load(); }
+        catch (err) { toast(err.message, true); }
+        return;
+      }
       const addBtn = e.target.closest('[data-quick-add]');
       if (addBtn) {
         e.stopPropagation();
@@ -1057,7 +1352,7 @@ const views = {
         return;
       }
       const c = e.target.closest('[data-product]');
-      if (c) showProduct(c.dataset.product).catch((err) => toast(err.message, true));
+      if (c) location.hash = `#/market/${encodeURIComponent(c.dataset.product)}`;
     };
     $('#products').addEventListener('click', onCardClick);
     $('#products-fallback').addEventListener('click', onCardClick);
@@ -1272,46 +1567,51 @@ const views = {
           ${u.is_mentor && u.mentor_specialty ? `<div class="small ok">${esc(u.mentor_scope === 'district' ? 'District Mentor' : 'Panchayath Mentor')} · ${esc(u.mentor_specialty)}</div>` : ''}
           ${u.crops?.length ? `<div class="row tags">${cropChips(u.crops)}</div>` : ''}</div>
         <div class="row" style="gap:.4rem">
-          <button type="button" class="btn small" id="acct-new-vid">${icon('plus')}New Video / Post</button>
-          <button type="button" class="btn secondary small" id="switch-btn">${icon('switch')}Switch</button>
+          <button type="button" class="btn small" id="acct-new-vid">${icon('plus')}${esc(t('new_video_post', 'New Video / Post'))}</button>
+          <button type="button" class="btn secondary small" id="switch-btn">${icon('switch')}${esc(t('switch_btn', 'Switch'))}</button>
         </div></div>
       <div class="card section" id="acct-media-card">
         <nav class="ig-tabs" id="acct-ig-tabs" aria-label="Your content">
-          <button type="button" data-gt="posts" class="active">${icon('feed')}Posts</button>
-          <button type="button" data-gt="saved">${icon('bookmark')}Saved</button>
+          <button type="button" data-gt="posts" class="active">${icon('feed')}${esc(t('posts_tab', 'Posts'))}</button>
+          <button type="button" data-gt="saved">${icon('bookmark')}${esc(t('saved_tab', 'Saved'))}</button>
         </nav>
         <div id="acct-ig-grid" class="ig-grid-host"></div>
       </div>
       <div class="card section" id="interests-card">
         <div class="row spread" style="margin-bottom:.45rem">
-          <div><h3 style="margin:0">Interested Fields</h3><p class="muted small" style="margin:.1rem 0 0">Personalizes your <b>For You</b> video &amp; feed recommendations.</p></div>
-          <span class="tag">${(u.interests || []).length} selected</span>
+          <div><h3 style="margin:0">${esc(t('interested_fields', 'Interested Fields'))}</h3><p class="muted small" style="margin:.1rem 0 0">${esc(t('interests_sub', 'Personalizes your video & feed recommendations.'))}</p></div>
+          <span class="tag">${(u.interests || []).length} ${esc(t('selected_word', 'selected'))}</span>
         </div>
         <div class="chips interest-chips" id="interest-chips" style="margin:0;padding:0;flex-wrap:wrap">
           ${(state.meta.interestFields?.length ? state.meta.interestFields : INTEREST_FIELDS).map((f) => {
             const on = (u.interests || []).some((x) => x.toLowerCase() === f.toLowerCase());
-            return `<button type="button" data-int="${esc(f)}" class="${on ? 'active' : ''}">${esc(f)}</button>`;
+            return `<button type="button" data-int="${esc(f)}" class="${on ? 'active' : ''}">${esc(i18n()?.catLabel(f) || f)}</button>`;
           }).join('')}
         </div>
       </div>
-      ${showBal ? `<div class="card section balance"><div class="mi">${icon('wallet')}</div><div><div class="muted small">${u.role === 'consumer' ? 'Demo wallet balance' : 'Wallet &amp; escrow earnings'}</div>
+      ${showBal ? `<div class="card section balance"><div class="mi">${icon('wallet')}</div><div><div class="muted small">${u.role === 'consumer' ? esc(t('demo_wallet', 'Demo wallet balance')) : esc(t('wallet_escrow', 'Wallet & escrow earnings'))}</div>
         <div class="price" style="font-size:1.6rem">${money(u.balance)}</div></div></div>` : ''}
       <div class="card flush section menu">
-        ${isOfficerUser(u) ? `<a href="#/inbox" style="background:var(--green-soft);font-weight:700"><span class="mi">${icon('office')}</span><span>Open Krishi Bhavan Dashboard</span>${icon('chevron', 'chev')}</a>` : ''}
-        ${isAdminUser(u) ? `<a href="#/admin" style="background:var(--green-soft);font-weight:700"><span class="mi">${icon('code')}</span><span>Admin Control Panel</span>${icon('chevron', 'chev')}</a>` : ''}
-        <a href="#/farmer/${u.id}"><span class="mi">${icon('account')}</span><span>Public profile &amp; saved posts</span>${icon('chevron', 'chev')}</a>
-        <a href="#/community"><span class="mi">${icon('message')}</span><span>Community Chats &amp; Groups</span>${state.community.attention ? `<span class="count">${state.community.attention}</span>` : ''}${icon('chevron', 'chev')}</a>
-        <a href="#/orders"><span class="mi">${icon('orders')}</span><span>My Orders</span>${icon('chevron', 'chev')}</a>
-        <a href="#/hub"><span class="mi">${icon('work')}</span><span>Seller &amp; Work Hub</span>${icon('chevron', 'chev')}</a>
-        <button id="profile-btn"><span class="mi">${icon('edit')}</span><span>Edit profile &amp; location</span>${icon('chevron', 'chev')}</button>
-        <button id="wallet-btn"><span class="mi">${icon('key')}</span><span>Blockchain wallet</span>${icon('chevron', 'chev')}</button>
-        <a href="#/ledger"><span class="mi">${icon('ledger')}</span><span>Ledger explorer</span>${icon('chevron', 'chev')}</a>
-        <a href="#/knowledge"><span class="mi">${icon('knowledge')}</span><span>Learn Hub</span>${icon('chevron', 'chev')}</a>
-        ${state.installEvent ? `<button id="install-btn"><span class="mi">${icon('install')}</span><span>Install app</span>${icon('chevron', 'chev')}</button>` : ''}
-        <button id="logout-btn" class="danger"><span class="mi">${icon('logout')}</span><span>Sign out</span>${icon('chevron', 'chev')}</button>
+        <div class="profile-lang-row">
+          <span class="row" style="gap:.65rem;align-items:center"><span class="mi">${icon('knowledge')}</span><b>${esc(t('lang_label', 'Language'))}</b></span>
+          ${i18n() ? i18n().langToggleHtml('profile-lang-toggle') : ''}
+        </div>
+        ${isOfficerUser(u) ? `<a href="#/inbox" style="background:var(--green-soft);font-weight:700"><span class="mi">${icon('office')}</span><span>${esc(t('kb_dashboard', 'Open Krishi Bhavan Dashboard'))}</span>${icon('chevron', 'chev')}</a>` : ''}
+        ${isAdminUser(u) ? `<a href="#/admin" style="background:var(--green-soft);font-weight:700"><span class="mi">${icon('code')}</span><span>${esc(t('admin_panel', 'Admin Control Panel'))}</span>${icon('chevron', 'chev')}</a>` : ''}
+        <a href="#/farmer/${u.id}"><span class="mi">${icon('account')}</span><span>${esc(t('public_profile_saved', 'Public profile & saved posts'))}</span>${icon('chevron', 'chev')}</a>
+        <a href="#/community"><span class="mi">${icon('message')}</span><span>${esc(t('comm_chats_groups', 'Community Chats & Groups'))}</span>${state.community.attention ? `<span class="count">${state.community.attention}</span>` : ''}${icon('chevron', 'chev')}</a>
+        <a href="#/orders"><span class="mi">${icon('orders')}</span><span>${esc(t('orders', 'My Orders'))}</span>${icon('chevron', 'chev')}</a>
+        <a href="#/hub"><span class="mi">${icon('work')}</span><span>${esc(t('hub', 'Seller & Work Hub'))}</span>${icon('chevron', 'chev')}</a>
+        <button id="profile-btn"><span class="mi">${icon('edit')}</span><span>${esc(t('edit_profile_loc', 'Edit profile & location'))}</span>${icon('chevron', 'chev')}</button>
+        <button id="wallet-btn"><span class="mi">${icon('key')}</span><span>${esc(t('blockchain_wallet', 'Blockchain wallet'))}</span>${icon('chevron', 'chev')}</button>
+        <a href="#/ledger"><span class="mi">${icon('ledger')}</span><span>${esc(t('ledger_explorer', 'Ledger explorer'))}</span>${icon('chevron', 'chev')}</a>
+        <a href="#/knowledge"><span class="mi">${icon('knowledge')}</span><span>${esc(t('learn', 'Learn Hub'))}</span>${icon('chevron', 'chev')}</a>
+        ${state.installEvent ? `<button id="install-btn"><span class="mi">${icon('install')}</span><span>${esc(t('install_app', 'Install App'))}</span>${icon('chevron', 'chev')}</button>` : ''}
+        <button id="logout-btn" class="danger"><span class="mi">${icon('logout')}</span><span>${esc(t('sign_out', 'Sign out'))}</span>${icon('chevron', 'chev')}</button>
       </div>`;
-    $('#logout-btn').addEventListener('click', () => logout());
+    $('#logout-btn').addEventListener('click', () => logout(true, { forget: true, autoSwitch: true, openSignInIfEmpty: true }));
     $('#switch-btn').addEventListener('click', () => openSwitchAccountsModal());
+    bindLangToggle($('#profile-lang-toggle'));
     let acctTab = 'posts';
     const renderAcctGrid = async () => {
       const host = $('#acct-ig-grid');
@@ -1352,64 +1652,156 @@ const views = {
   },
 
   async hub(tab = '') {
-    const isSeller = ['user', 'farmer', 'vendor', 'mentor'].includes(state.user?.role);
-    const defaultTab = isSeller ? 'store' : 'work';
-    const curTab = ['store', 'orders', 'work'].includes(tab) ? tab : defaultTab;
+    const isSeller = Boolean(state.user);
+    // Default landing tab is Farm Work & Labor (tab 1)
+    const defaultTab = 'work';
+    const curTab = ['work', 'store', 'orders'].includes(tab) ? tab : defaultTab;
     if (['store', 'orders'].includes(curTab) && !isSeller) return (location.hash = '#/hub/work');
 
+    // Fetch live counts for all 3 tabs in parallel so badges are always accurate.
+    const [products, sellerData, workAll] = await Promise.all([
+      isSeller ? api(`/products?farmer=${encodeURIComponent(state.user.id)}`).catch(() => []) : Promise.resolve([]),
+      isSeller ? api('/orders/seller').catch(() => ({ orders: [], summary: {} })) : Promise.resolve({ orders: [], summary: {} }),
+      api('/work?includeMine=1').catch(() => []),
+    ]);
+    const orders = sellerData.orders || [];
+    const sum = sellerData.summary || { totalSales: 0, activeListings: 0, pendingOrders: 0, completedOrders: 0 };
+    const workCount = Array.isArray(workAll) ? workAll.length : 0;
+    const locStr = [state.user?.panchayath || state.user?.subDistrict, state.user?.district].filter(Boolean).join(', ');
+    const pillText = state.user ? [state.user.farmName || state.user.name, locStr].filter(Boolean).join(' · ') : '';
+
+    // Professional order: 1. Farm Work & Labor, 2. My Listings, 3. Incoming Orders
     const tabs = isSeller
-      ? [['store', 'Store & Listings', 'farm'], ['orders', 'Orders', 'orders'], ['work', 'Work & Labor', 'work']]
-      : [['work', 'Work & Labor Supply', 'work']];
+      ? [
+          ['work', t('farm_work', 'Farm Work & Labor'), 'work', workCount],
+          ['store', t('my_listings', 'My Listings'), 'farm', products.length],
+          ['orders', t('incoming_orders', 'Incoming Orders'), 'orders', orders.length],
+        ]
+      : [['work', t('farm_work', 'Farm Work & Labor'), 'work', workCount]];
+
+    const kpiHtml = isSeller ? `
+      <div class="hub-kpis">
+        <div class="card hub-kpi">
+          <div class="hub-kpi-top"><span class="hub-kpi-ico">${icon('wallet')}</span><span class="k">${esc(t('total_sales', 'Total Sales'))}</span></div>
+          <div class="v currency">${money(sum.totalSales)}</div>
+          <div class="sub">${esc(t('escrow_cod', 'Escrow & COD'))}</div>
+        </div>
+        <a class="card hub-kpi hub-kpi-link" href="#/hub/store">
+          <div class="hub-kpi-top"><span class="hub-kpi-ico">${icon('market')}</span><span class="k">${esc(t('active_listings', 'Active Listings'))}</span></div>
+          <div class="v currency">${sum.activeListings}</div>
+          <div class="sub">${esc(t('live_market', 'Live on Marketplace'))}</div>
+        </a>
+        <a class="card hub-kpi hub-kpi-link ${sum.pendingOrders > 0 ? 'attn' : ''}" href="#/hub/orders">
+          <div class="hub-kpi-top"><span class="hub-kpi-ico">${icon('clock')}</span><span class="k">${esc(t('pending_orders', 'Pending Orders'))}</span></div>
+          <div class="v currency">${sum.pendingOrders}</div>
+          <div class="sub">${esc(t('needs_action', 'Needs action'))}${sum.pendingOrders > 0 ? ' →' : ''}</div>
+        </a>
+        <div class="card hub-kpi">
+          <div class="hub-kpi-top"><span class="hub-kpi-ico">${icon('check')}</span><span class="k">${esc(t('completed_orders', 'Completed Orders'))}</span></div>
+          <div class="v currency">${sum.completedOrders}</div>
+          <div class="sub">${esc(t('delivered', 'Delivered'))}</div>
+        </div>
+      </div>` : '';
 
     view.innerHTML = `
-      <div class="page-head">
-        <div><h1>${isSeller ? 'Seller &amp; Work Hub' : 'Agricultural Work &amp; Labor Supply'}</h1>
-          <p class="muted small">${isSeller ? `${esc(state.user.farmName || state.user.name)} · ${esc([state.user.subDistrict, state.user.district].filter(Boolean).join(', '))}` : 'Find skilled farm crews, harvesters, and drone/spraying teams near you.'}</p></div>
-        ${curTab === 'store' && isSeller ? `<button class="btn fab" id="add-prod">${icon('plus')}New listing</button>` : ''}
-        ${curTab === 'work' && ['user', 'farmer', 'vendor', 'mentor', 'officer'].includes(state.user?.role) ? `<button class="btn fab" id="add-work">${icon('plus')}Post work service</button>` : ''}
+      <div class="hub-head">
+        <div class="hub-head-main">
+          <h1>${isSeller ? esc(t('hub', 'Seller & Work Hub')) : esc(t('farm_work', 'Agricultural Work & Labor Supply'))}</h1>
+          <p class="hub-subtitle">${esc(t('hub_sub', 'Your business workspace to sell produce & seeds on the Marketplace, fulfill buyer orders, and post or find farm labor.'))}</p>
+          ${pillText ? `<span class="hub-loc-pill">${icon('pin')}<span>${esc(pillText)}</span></span>` : ''}
+        </div>
+        <div class="hub-head-cta">
+          ${curTab === 'work'
+            ? `<button class="btn" id="add-work">${icon('plus')}${esc(t('post_job', 'Post Farm Job / Service'))}</button>`
+            : `<button class="btn" id="add-prod">${icon('plus')}${esc(t('add_product', 'Add Product'))}</button>`}
+        </div>
       </div>
-      ${tabs.length > 1 ? `<nav class="segmented" aria-label="Hub sections">${tabs.map(([k, l, ico]) => `<a href="#/hub/${k}" class="${k === curTab ? 'active' : ''}" ${k === curTab ? 'aria-current="page"' : ''}>${icon(ico)}${l}</a>`).join('')}</nav>` : ''}
+      ${kpiHtml}
+      ${tabs.length > 1 ? `<nav class="segmented hub-tabs" aria-label="Hub sections">${tabs.map(([k, l, ico, cnt]) => `<a href="#/hub/${k}" class="${k === curTab ? 'active' : ''}" ${k === curTab ? 'aria-current="page"' : ''}>${icon(ico)}<span>${l}</span><span class="hub-tab-cnt">${cnt}</span></a>`).join('')}</nav>` : ''}
       <div id="hub-body" class="section"></div>`;
 
     const body = $('#hub-body');
+    $('#add-prod')?.addEventListener('click', () => addProductModal(() => route()));
+    $('#add-work')?.addEventListener('click', () => openPostWorkModal(() => route()));
+
     if (curTab === 'store') {
-      const [products, sellerData] = await Promise.all([api(`/products?farmer=${state.user.id}`), api('/orders/seller')]);
-      const sum = sellerData.summary || { totalSales: 0, activeListings: 0, pendingOrders: 0, completedOrders: 0 };
-      body.innerHTML = `
-        <div class="stats">
-          <div class="card stat"><div class="k">Total Sales</div><div class="v">${money(sum.totalSales)}</div></div>
-          <div class="card stat"><div class="k">Active Listings</div><div class="v">${sum.activeListings}</div></div>
-          <div class="card stat"><div class="k">Pending Orders</div><div class="v">${sum.pendingOrders}</div></div>
-          <div class="card stat"><div class="k">Completed Orders</div><div class="v">${sum.completedOrders}</div></div>
-        </div>
-        <h2 class="section">My Products Manager</h2>
-        <div class="list two-col">${products.length ? products.map((p) => {
-          const outOfStock = !p.active || p.stock <= 0;
-          return `<div class="card item seller-prod-card">
-            <div class="top">
-              <div class="ico">${p.photos?.[0] ? `<img src="${esc(p.photos[0])}" alt="" style="width:52px;height:52px;object-fit:cover;border-radius:12px">` : productEmoji(p)}</div>
-              <div class="main">
-                <div class="row spread" style="gap:.35rem">
-                  <b>${esc(p.name)}</b>
-                  <span class="tag ${outOfStock ? 'amber' : ''}">${p.stock <= 0 ? 'Out of Stock' : p.active ? 'Active' : 'Hidden'}</span>
-                </div>
-                <div class="muted small">${esc(p.category)} · ${money(p.price)} / ${esc(p.unit)} · <b>${p.stock}</b> ${esc(p.unit)} left</div>
-                <div class="muted small">${esc([p.subDistrict, p.district].filter(Boolean).join(', '))}${p.organic ? ' · Organic' : ''}</div>
+      if (!products.length) {
+        body.innerHTML = `
+          <div class="card hub-onboard">
+            <div class="hub-onboard-head">
+              <h2>${esc(t('start_selling_title', 'Start selling or hiring in minutes'))}</h2>
+              <p class="muted small">${esc(t('start_selling_sub', 'Choose what you want to do first — you can update or pause anytime.'))}</p>
+            </div>
+            <div class="hub-qs-grid">
+              <div class="hub-qs-card">
+                <span class="hub-qs-ico">${icon('seed')}</span>
+                <h3>${esc(t('sell_produce_title', 'Sell Produce or Seeds'))}</h3>
+                <p>${esc(t('sell_produce_sub', 'List mangoes, paddy, vegetables, or packets on the Marketplace.'))}</p>
+                <button type="button" class="btn small block" id="qs-add-prod">${icon('plus')}${esc(t('add_product', 'Add Product'))}</button>
+              </div>
+              <div class="hub-qs-card">
+                <span class="hub-qs-ico">${icon('work')}</span>
+                <h3>${esc(t('offer_rental_title', 'Offer Agri-Rental'))}</h3>
+                <p>${esc(t('offer_rental_sub', 'Rent out a power tiller, drone sprayer, or tractor by day or acre.'))}</p>
+                <button type="button" class="btn secondary small block" id="qs-add-rental">${icon('plus')}${esc(t('list_rental', 'List Rental'))}</button>
+              </div>
+              <div class="hub-qs-card">
+                <span class="hub-qs-ico">${icon('users')}</span>
+                <h3>${esc(t('post_work_title', 'Post Farm Work'))}</h3>
+                <p>${esc(t('post_work_sub', 'Hire local workers for harvesting, planting, or weeding.'))}</p>
+                <button type="button" class="btn secondary small block" id="qs-add-work">${icon('plus')}${esc(t('post_job_short', 'Post Job'))}</button>
               </div>
             </div>
-            <div class="actions">
-              <button class="btn secondary small" data-edit="${p.id}">${icon('edit')}Edit</button>
-              <button class="btn secondary small" data-stock="${p.id}">Update Stock</button>
-              <button class="btn secondary small" data-toggle="${p.id}" data-active="${p.active}">${p.active ? icon('hide') + 'Hide' : icon('show') + 'Relist'}</button>
-              <button class="btn danger small" data-del-prod="${p.id}">${icon('trash')}Delete</button>
+            <div class="hub-steps" aria-label="How selling works">
+              <div class="hub-step"><span class="num">1</span><span>${esc(t('step_list', 'List your item'))}</span></div>
+              <span class="hub-step-arr" aria-hidden="true">→</span>
+              <div class="hub-step"><span class="num">2</span><span>${esc(t('step_buyers', 'Buyers order via Marketplace'))}</span></div>
+              <span class="hub-step-arr" aria-hidden="true">→</span>
+              <div class="hub-step"><span class="num">3</span><span>${esc(t('step_paid', 'Accept, pack & get paid'))}</span></div>
             </div>
           </div>`;
-        }).join('')
-          : `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('farm')}</span>List produce, grains, seeds, or agri-rentals to start selling.</div>`}</div>`;
-      $('#add-prod')?.addEventListener('click', () => addProductModal(() => route()));
+        $('#qs-add-prod')?.addEventListener('click', () => addProductModal(() => route()));
+        $('#qs-add-rental')?.addEventListener('click', () => addProductModal(() => route(), { defaultCategory: 'Agri-Rentals' }));
+        $('#qs-add-work')?.addEventListener('click', () => openPostWorkModal(() => { location.hash = '#/hub/work'; }));
+        return;
+      }
+
+      body.innerHTML = `
+        <div class="row spread" style="margin-bottom:.65rem;flex-wrap:wrap;gap:.5rem">
+          <h2 style="margin:0">My Listings (${products.length})</h2>
+          <button type="button" class="btn secondary small" id="hub-add-rental">${icon('plus')}List Rental</button>
+        </div>
+        <div class="list two-col">${products.map((p) => {
+          const live = p.active && p.stock > 0;
+          const statusLabel = p.stock <= 0 ? 'Out of Stock' : p.active ? 'Live' : 'Hidden';
+          const statusCls = p.stock <= 0 ? 'red' : p.active ? '' : 'grey';
+          return `<div class="card item seller-prod-card">
+            <div class="top">
+              <div class="seller-prod-thumb">${p.photos?.[0] ? `<img src="${esc(p.photos[0])}" alt="${esc(p.name)}">` : categoryPlaceholderVisual(p)}</div>
+              <div class="main">
+                <div class="row spread" style="gap:.35rem;flex-wrap:nowrap">
+                  <b class="seller-prod-name">${esc(p.name)}</b>
+                  <span class="tag ${statusCls}">${statusLabel}</span>
+                </div>
+                <div class="price currency" style="font-size:1rem;margin:.1rem 0">${money(p.price)} <small>/ ${esc(p.unit)}</small></div>
+                <div class="muted small">${esc(p.category)} · <b>${p.stock}</b> ${esc(p.unit)} in stock${p.organic ? ' · Organic' : ''}</div>
+                <div class="muted small">${esc([p.subDistrict, p.district].filter(Boolean).join(', '))}</div>
+              </div>
+            </div>
+            <div class="actions seller-prod-actions">
+              <button class="btn secondary small" data-edit="${esc(p.id)}">${icon('edit')}Edit</button>
+              <button class="btn secondary small" data-stock="${esc(p.id)}">Update Stock</button>
+              <button class="btn secondary small" data-view-mkt="${esc(p.id)}">${icon('external')}View in Market</button>
+              <button class="btn secondary small" data-toggle="${esc(p.id)}" data-active="${p.active}">${live ? icon('hide') + 'Hide' : icon('show') + 'Relist'}</button>
+              <button class="btn danger small" data-del-prod="${esc(p.id)}">${icon('trash')}Delete</button>
+            </div>
+          </div>`;
+        }).join('')}</div>`;
+      $('#hub-add-rental')?.addEventListener('click', () => addProductModal(() => route(), { defaultCategory: 'Agri-Rentals' }));
       body.addEventListener('click', async (e) => {
         const b = e.target.closest('button'); if (!b) return;
         try {
+          if (b.dataset.viewMkt) { showProduct(b.dataset.viewMkt).catch((err) => toast(err.message, true)); return; }
           if (b.dataset.toggle) { await api(`/products/${b.dataset.toggle}`, { method: 'PATCH', body: { active: b.dataset.active !== 'true' } }); route(); }
           if (b.dataset.edit) editProductModal(products.find((p) => p.id === b.dataset.edit));
           if (b.dataset.stock) {
@@ -1432,18 +1824,18 @@ const views = {
         } catch (err) { toast(err.message, true); }
       });
     } else if (curTab === 'orders') {
-      const sellerData = await api('/orders/seller');
-      const orders = sellerData.orders || [];
-      const sum = sellerData.summary || { totalSales: 0, activeListings: 0, pendingOrders: 0, completedOrders: 0 };
       body.innerHTML = `
-        <div class="stats">
-          <div class="card stat"><div class="k">Total Sales</div><div class="v">${money(sum.totalSales)}</div></div>
-          <div class="card stat"><div class="k">Active Listings</div><div class="v">${sum.activeListings}</div></div>
-          <div class="card stat"><div class="k">Pending Orders</div><div class="v">${sum.pendingOrders}</div></div>
-          <div class="card stat"><div class="k">Completed Orders</div><div class="v">${sum.completedOrders}</div></div>
-        </div>
-        <h2 class="section">Incoming Orders &amp; Deals</h2>
-        <div class="list two-col">${orders.length ? orders.map((o) => orderItem(o, 'farmer')).join('') : `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('orders')}</span>No incoming orders yet.</div>`}</div>`;
+        <h2 style="margin:0 0 .65rem">Incoming Orders (${orders.length})</h2>
+        <div class="list two-col">${orders.length ? orders.map((o) => orderItem(o, 'farmer')).join('')
+          : `<div class="empty card" style="grid-column:1/-1">
+              <span class="big">${icon('orders')}</span>
+              <b>No incoming buyer orders yet</b>
+              <p class="muted small" style="max-width:340px;margin:.25rem auto .75rem">Once buyers place an order for your products on the Marketplace, you can accept, pack, ship, and track payouts right here.</p>
+              <div class="row" style="justify-content:center;gap:.5rem">
+                <a class="btn small" href="#/hub/store">${icon('plus')}Manage Listings</a>
+                <a class="btn secondary small" href="#/market">${icon('market')}View Marketplace</a>
+              </div>
+            </div>`}</div>`;
       body.addEventListener('click', async (e) => {
         const b = e.target.closest('button[data-next-status]');
         if (b) {
@@ -1470,24 +1862,50 @@ const views = {
 
   async orders() {
     if (!state.user) return (location.hash = '#/login');
-    const orders = await api('/orders/buyer');
+    const [orders, notifRes] = await Promise.all([
+      api('/orders/buyer'),
+      api('/notifications').catch(() => ({ notifications: [] })),
+    ]);
+    const cancelNotices = (notifRes.notifications || []).filter((n) => n.type === 'order_cancelled_archive' || /cancelled/i.test(n.title || '')).slice(0, 12);
     view.innerHTML = `<div class="page-head">
-      <div><h1>My Orders</h1><p class="muted small">Track live order progress from Pending to Delivered.</p></div>
-      <a class="btn secondary small" href="#/market">${icon('market')}Browse Market</a>
+      <div><h1>${esc(t('orders', 'My Orders'))}</h1><p class="muted small">${esc(t('orders_sub', 'Click any order to view full details, timeline, and seller info.'))}</p></div>
+      <a class="btn secondary small" href="#/market">${icon('market')}${esc(t('browse_market', 'Browse Market'))}</a>
     </div>
       <div class="list two-col section">${orders.length ? orders.map((o) => orderItem(o, 'consumer')).join('')
-        : `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('market')}</span>No orders yet.<br><a class="btn section" href="#/market">Browse marketplace</a></div>`}</div>`;
+        : `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('market')}</span>${esc(t('no_orders', 'No orders yet.'))}<br><a class="btn section" href="#/market">${esc(t('browse_market', 'Browse Market'))}</a></div>`}</div>
+      ${cancelNotices.length ? `<details class="card ord-notices-strip section">
+        <summary><span>${icon('bell')}<b>${esc(t('recent_notices', 'Recent Notices / Cancelled Orders'))}</b> <span class="tag grey">${cancelNotices.length}</span></span><a class="small" href="#/inbox" onclick="event.stopPropagation()">${esc(t('notifications', 'Notifications'))} →</a></summary>
+        <div class="ord-notices-list">
+          ${cancelNotices.map((n) => `<div class="ord-notice-row"><b>${esc(n.title)}</b><p class="small muted">${esc(n.body)}</p><time class="muted small">${n.at ? when(n.at) : ''}</time></div>`).join('')}
+        </div>
+      </details>` : ''}`;
     view.addEventListener('click', async (e) => {
-      const b = e.target.closest('button[data-action]'); if (!b) return;
-      b.disabled = true;
-      try {
-        if (b.dataset.action === 'pay') await payOrder(orders.find((o) => o.id === b.dataset.order));
-        else if (b.dataset.action === 'confirm-delivery') {
-          await api(`/orders/${b.dataset.order}/status`, { method: 'PATCH', body: { status: 'DELIVERED' } });
-          toast('Delivery confirmed!');
-          await refreshUser(); route();
-        } else await orderAction(b.dataset.order, b.dataset.action);
-      } catch (err) { toast(err.message, true); } finally { b.disabled = false; }
+      const cb = e.target.closest('button[data-open-cancel]');
+      if (cb) {
+        e.stopPropagation();
+        const target = orders.find((o) => o.id === cb.dataset.openCancel);
+        if (target) openCancelOrderModal(target, () => route());
+        return;
+      }
+      const b = e.target.closest('button[data-action]');
+      if (b) {
+        e.stopPropagation();
+        b.disabled = true;
+        try {
+          if (b.dataset.action === 'pay') await payOrder(orders.find((o) => o.id === b.dataset.order));
+          else if (b.dataset.action === 'confirm-delivery') {
+            await api(`/orders/${b.dataset.order}/status`, { method: 'PATCH', body: { status: 'DELIVERED' } });
+            toast('Delivery confirmed!');
+            await refreshUser(); route();
+          } else await orderAction(b.dataset.order, b.dataset.action);
+        } catch (err) { toast(err.message, true); } finally { b.disabled = false; }
+        return;
+      }
+      const card = e.target.closest('[data-open-order]');
+      if (card) {
+        const target = orders.find((o) => o.id === card.dataset.openOrder);
+        if (target) openOrderDetailsModal(target, 'consumer');
+      }
     });
   },
 
@@ -1499,8 +1917,8 @@ const views = {
     const curTab = officer && ['directory', 'videos'].includes(tab) ? tab : 'notices';
 
     view.innerHTML = `
-      <div class="page-head"><div><h1>${officer ? 'Krishi Bhavan Dashboard' : 'Notifications &amp; Inbox'}</h1>
-        <p class="muted small">${officer ? `Publish official Stories, view outreach stats &amp; manage members for ${esc(state.user.district)}.` : `Official updates from Krishi Bhavan, ${esc(state.user.district)}.`}</p></div>
+      <div class="page-head"><div><h1>${officer ? esc(t('kb_dashboard', 'Krishi Bhavan Dashboard')) : esc(t('inbox_title', 'Notifications & Inbox'))}</h1>
+        <p class="muted small">${officer ? `Publish official Stories, view outreach stats &amp; manage members for ${esc(state.user.district)}.` : `${esc(t('inbox_sub', 'Official updates from Krishi Bhavan'))}, ${esc(locFmt('', state.user.district))}.`}</p></div>
         ${officer ? `<button class="btn fab" id="compose">${icon('plus')}Publish Story / Notice</button>` : ''}</div>
       <div id="officer-stats"></div>
       <div id="officer-stories" class="section"></div>
@@ -1617,24 +2035,29 @@ const views = {
       return;
     }
 
-    body.innerHTML = `<div class="chips" id="tabs" style="margin-top:0">${[['', 'All'], ['scheme', 'Schemes'], ['alert', 'Alerts'], ['update', 'Updates']].map(([v, l]) => `<button data-type="${v}" class="${v === '' ? 'active' : ''}">${v ? icon(v) : ''}${l}</button>`).join('')}</div>
+    body.innerHTML = `<div class="chips" id="tabs" style="margin-top:0">${[['', t('all', 'All')], ['scheme', t('schemes', 'Schemes')], ['alert', t('alerts', 'Alerts')], ['update', t('updates', 'Updates')]].map(([v, l]) => `<button data-type="${v}" class="${v === '' ? 'active' : ''}">${v ? icon(v) : ''}${esc(l)}</button>`).join('')}</div>
       <div id="list" class="list section"></div>`;
     const load = async () => {
       const { notices, unread } = await api('/notices' + (filter ? `?type=${filter}` : ''));
       if (!officer && !filter) { state.unread = unread; renderChrome(); }
-      $('#list').innerHTML = notices.length ? notices.map((n) => `
+      $('#list').innerHTML = notices.length ? notices.map((n) => {
+        const nTitle = biPick(n, 'title') || n.title;
+        const nBody = biPick(n, 'body') || n.body;
+        const nTypeLbl = t(n.type, NOTICE_LABEL[n.type]?.[0] || n.type);
+        return `
         <article class="card notice ${n.type}">
-          <div class="row spread"><div class="row" style="gap:.35rem"><span class="tag ${NOTICE_LABEL[n.type][1]}">${icon(n.type)}${NOTICE_LABEL[n.type][0]}</span>${n.pinned ? `<span class="tag badge-official">${icon('pinned')}Pinned</span>` : ''}${n.district === 'ALL' ? '<span class="tag grey">Statewide</span>' : ''}</div>
+          <div class="row spread"><div class="row" style="gap:.35rem"><span class="tag ${NOTICE_LABEL[n.type][1]}">${icon(n.type)}${esc(nTypeLbl)}</span>${n.pinned ? `<span class="tag badge-official">${icon('pinned')}${esc(t('pinned', 'Pinned'))}</span>` : ''}${n.district === 'ALL' ? `<span class="tag grey">${esc(t('statewide', 'Statewide'))}</span>` : ''}</div>
             <span class="muted small">${when(n.createdAt)}</span></div>
           ${n.posterUrl ? `<img src="${esc(n.posterUrl)}" alt="" style="border-radius:12px;margin-top:.65rem;max-height:260px;object-fit:cover">` : ''}
-          <h3>${esc(n.title)}${!officer && !n.read ? '<span class="unread-dot" aria-label="unread"></span>' : ''}</h3>
-          <p class="text">${esc(n.body)}</p>
-          ${n.deadline ? `<p class="small deadline">${icon('clock')}<b>Apply by ${esc(n.deadline)}</b></p>` : ''}
+          <h3${ml(nTitle)}>${esc(nTitle)}${!officer && !n.read ? '<span class="unread-dot" aria-label="unread"></span>' : ''}</h3>
+          <p class="text"${ml(nBody)}>${esc(nBody)}</p>
+          ${n.deadline ? `<p class="small deadline">${icon('clock')}<b>${esc(t('apply_by', 'Apply by'))} ${esc(n.deadline)}</b></p>` : ''}
           <div class="muted small meta">${icon('office')}${esc(n.office)} · ${esc(n.officerName)}</div>
           <div class="row" style="margin-top:.6rem">
-            ${n.link ? `<a class="btn secondary small" href="${esc(n.link)}" target="_blank" rel="noopener noreferrer">Details${icon('external')}</a>` : ''}
-            ${!officer && !n.read ? `<button class="btn secondary small" data-read="${n.id}">${icon('check')}Mark as read</button>` : ''}</div>
-        </article>`).join('') : `<div class="empty card"><span class="big">${icon('inbox')}</span>${officer ? 'You have not published any notices yet.' : 'No messages from your Krishi Bhavan yet.'}</div>`;
+            ${n.link ? `<a class="btn secondary small" href="${esc(n.link)}" target="_blank" rel="noopener noreferrer">${esc(t('details', 'Details'))}${icon('external')}</a>` : ''}
+            ${!officer && !n.read ? `<button class="btn secondary small" data-read="${n.id}">${icon('check')}${esc(t('mark_read', 'Mark as read'))}</button>` : ''}</div>
+        </article>`;
+      }).join('') : `<div class="empty card"><span class="big">${icon('inbox')}</span>${officer ? esc(t('no_notices_officer', 'You have not published any notices yet.')) : esc(t('no_notices', 'No messages from your Krishi Bhavan yet.'))}</div>`;
     };
     $('#tabs').addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b) return;
@@ -1724,9 +2147,9 @@ const views = {
             : `<div class="lh-full-player"><iframe id="lh-yt-frame" src="https://www.youtube.com/embed/${encodeURIComponent(target.videoId)}?controls=1&autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1${startParam}${originParam}" title="${esc(target.title)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>`;
           const author = target.author?.name || target.channelTitle || 'root Creator';
           const tags = [...new Set([target.category, ...(target.tags || [])].filter(Boolean))];
-          const relatedHtml = relatedVideos.length ? `
+      const relatedHtml = relatedVideos.length ? `
             <section class="lh-related" aria-label="Related videos">
-              <div class="fv-head"><div><h2>Related Videos</h2><p class="muted small" style="margin:.1rem 0 0">Matched by topic, language, district &amp; creator.</p></div></div>
+              <div class="fv-head"><div><h2>${esc(t('related_videos', 'Related Videos'))}</h2><p class="muted small" style="margin:.1rem 0 0">${esc(t('related_videos_sub', 'Matched by topic, language, district & creator.'))}</p></div></div>
               <div class="lh-rel-grid">
                 ${relatedVideos.map((rv) => {
                   const isShortRv = isShortVideo(rv);
@@ -1736,13 +2159,13 @@ const views = {
                   return `<a class="card lh-rel-card" href="#learn?video=${encodeURIComponent(rv.videoId)}&t=0">
                     <div class="lh-rel-thumb">
                       ${rvThumb}
-                      <span class="lh-rel-badge">${isShortRv ? 'Short' : 'Guide'}</span>
+                      <span class="lh-rel-badge">${isShortRv ? esc(t('short_badge', 'Short')) : esc(t('guide_badge', 'Guide'))}</span>
                     </div>
                     <div class="lh-rel-body">
                       <h3${ml(rv.title)}>${esc(rv.title)}</h3>
                       <div class="muted small lh-rel-chan">${esc(rv.author?.name || rv.channelTitle || 'root Creator')}</div>
                       <div class="row" style="gap:.3rem;margin-top:.15rem">
-                        <span class="tag grey">${esc(rv.category || 'Agriculture')}</span>
+                        <span class="tag grey">${esc(i18n()?.catLabel(rv.category || 'Agriculture') || (rv.category || 'Agriculture'))}</span>
                         ${rv.language === 'ml' ? '<span class="tag blue">ML</span>' : ''}
                       </div>
                     </div>
@@ -1753,10 +2176,10 @@ const views = {
 
           focusVideoHtml = `<section class="card lh-featured-player" id="lh-player-card" aria-label="Full video player">
             <div class="row spread" style="margin-bottom:.65rem;gap:.5rem;flex-wrap:wrap">
-              <a href="#/feeds" class="btn secondary small">${icon('back')}Back to Home</a>
+              <a href="#/feeds" class="btn secondary small">${icon('back')}${esc(t('back_home', 'Back to Home'))}</a>
               <div class="row" style="gap:.4rem">
-                ${resumeSec > 0 ? `<span class="tag lh-resumed-pill">${icon('clock')}Resumed from ${formatTimestamp(resumeSec)}</span>` : ''}
-                <span class="tag">${icon('video')}Full Video · Learn Hub</span>
+                ${resumeSec > 0 ? `<span class="tag lh-resumed-pill">${icon('clock')}${esc(t('resumed_from', 'Resumed from'))} ${formatTimestamp(resumeSec)}</span>` : ''}
+                <span class="tag">${icon('video')}${esc(t('full_video_lh', 'Full Video · Learn Hub'))}</span>
               </div>
             </div>
             ${player}
@@ -1775,29 +2198,29 @@ const views = {
     let type = '';
     let vPage = 1, vCat = '', vLang = '', vQ = '', vHasMore = false;
     view.innerHTML = `${focusVideoHtml}
-      <div class="page-head"><div><h1>Learn Hub</h1>
-      <p class="muted small">Full-length agriculture video tutorials, high-yield &amp; native seed varieties, and offline-capable planting guides.</p></div>
-      <button type="button" class="btn small" id="lh-add-vid">${icon('plus')}Add YouTube Video</button></div>
-      <section class="featured-videos section" aria-label="Agriculture Video Library">
+      <div class="page-head"><div><h1>${esc(t('learn', 'Learn Hub'))}</h1>
+      <p class="muted small">${esc(t('learn_sub', 'Full-length agriculture video tutorials, high-yield & native seed varieties, and offline-capable planting guides.'))}</p></div>
+      <button type="button" class="btn small" id="lh-add-vid">${icon('plus')}${esc(t('add_youtube_video', 'Add YouTube Video'))}</button></div>
+      <section class="featured-videos section" aria-label="${esc(t('video_library', 'Agriculture Video Library'))}">
         <div class="fv-head">
-          <div><h2>Agriculture Video Library</h2><p class="muted small" id="lv-meta" style="margin:.1rem 0 0">Loading videos…</p></div>
+          <div><h2>${esc(t('video_library', 'Agriculture Video Library'))}</h2><p class="muted small" id="lv-meta" style="margin:.1rem 0 0">${esc(t('loading_videos', 'Loading videos…'))}</p></div>
           <div class="row" style="gap:.4rem">
             <select id="lv-lang" aria-label="Video language" style="min-height:36px;padding:.25rem .65rem;font-size:.84rem;width:auto;background:var(--card);border:1px solid var(--line)">
-              <option value="">All languages</option><option value="ml">Malayalam</option><option value="en">English</option>
+              <option value="">${esc(t('all_languages', 'All languages'))}</option><option value="ml">${esc(t('lang_ml_opt', 'Malayalam'))}</option><option value="en">${esc(t('lang_en_opt', 'English'))}</option>
             </select>
           </div>
         </div>
-        <div class="search" style="margin-bottom:.65rem">${icon('search')}<input id="lv-q" type="search" placeholder="Search video titles, channels, topics…" aria-label="Search videos"></div>
+        <div class="search" style="margin-bottom:.65rem">${icon('search')}<input id="lv-q" type="search" placeholder="${esc(t('video_search_ph', 'Search video titles, channels, topics…'))}" aria-label="Search videos"></div>
         <div class="chips" id="lv-cats" style="margin:0 0 .75rem;padding:0;flex-wrap:wrap">
-          <button data-vc="" class="active">All</button>
-          ${(state.meta.interestFields?.length ? state.meta.interestFields : INTEREST_FIELDS).map((c) => `<button data-vc="${esc(c)}">${esc(c)}</button>`).join('')}
+          <button data-vc="" class="active">${esc(t('all', 'All'))}</button>
+          ${(state.meta.interestFields?.length ? state.meta.interestFields : INTEREST_FIELDS).map((c) => `<button data-vc="${esc(c)}">${esc(i18n()?.catLabel(c) || c)}</button>`).join('')}
         </div>
         <div class="fv-grid" id="lv-grid"></div>
         <div class="more-wrap" id="lv-more"></div>
       </section>
-      <h2 class="section">Seed Varieties &amp; Planting Guides</h2>
-      <div class="section search">${icon('search')}<input id="kq" type="search" placeholder="Search rice, SRI, drip, IPM, native seeds…" aria-label="Search articles"></div>
-      <div class="chips" id="ktabs"><button data-t="" class="active">All</button><button data-t="seed">${icon('seed')}Seed Varieties</button><button data-t="technique">${icon('sliders')}Planting Methods</button></div>
+      <h2 class="section">${esc(t('seed_guides_heading', 'Seed Varieties & Planting Guides'))}</h2>
+      <div class="section search">${icon('search')}<input id="kq" type="search" placeholder="${esc(t('guides_search_ph', 'Search rice, SRI, drip, IPM, native seeds…'))}" aria-label="Search articles"></div>
+      <div class="chips" id="ktabs"><button data-t="" class="active">${esc(t('all', 'All'))}</button><button data-t="seed">${icon('seed')}${esc(t('seed_varieties', 'Seed Varieties'))}</button><button data-t="technique">${icon('sliders')}${esc(t('planting_methods', 'Planting Methods'))}</button></div>
       <div id="klist" class="list two-col section"></div>`;
     const lvGrid = $('#lv-grid'), lvMore = $('#lv-more'), lvMeta = $('#lv-meta');
     if (focusTarget) {
@@ -1857,10 +2280,14 @@ const views = {
       });
       const res = await api('/videos?' + qs);
       const shown = lvGrid.querySelectorAll('.fv-card').length + res.videos.length;
-      lvMeta.textContent = res.total ? `Showing ${Math.min(shown, res.total)} of ${res.total} video${res.total === 1 ? '' : 's'}${res.personalized && res.topInterest ? ` · For You: ${res.topInterest}` : ''}` : 'No videos match yet.';
-      lvGrid.insertAdjacentHTML('beforeend', res.videos.length ? res.videos.map(videoLibraryCard).join('') : (reset ? `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('video')}</span>No videos match your filter.</div>` : ''));
+      lvMeta.textContent = res.total
+        ? (i18n()?.getLang() === 'ml'
+            ? `${res.total} വീഡിയോകളിൽ ${Math.min(shown, res.total)} എണ്ണം കാണിക്കുന്നു${res.personalized && res.topInterest ? ` · ${i18n().catLabel(res.topInterest)}` : ''}`
+            : `Showing ${Math.min(shown, res.total)} of ${res.total} video${res.total === 1 ? '' : 's'}${res.personalized && res.topInterest ? ` · For You: ${res.topInterest}` : ''}`)
+        : t('no_videos', 'No videos match yet.');
+      lvGrid.insertAdjacentHTML('beforeend', res.videos.length ? res.videos.map(videoLibraryCard).join('') : (reset ? `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('video')}</span>${esc(t('no_videos', 'No videos match your filter.'))}</div>` : ''));
       vHasMore = res.hasMore;
-      lvMore.innerHTML = vHasMore ? `<button type="button" class="btn secondary small" id="lv-more-btn">Load more videos (${Math.max(0, res.total - shown)} left)</button>` : '';
+      lvMore.innerHTML = vHasMore ? `<button type="button" class="btn secondary small" id="lv-more-btn">${esc(t('load_more_videos', 'Load more videos'))} (${Math.max(0, res.total - shown)})</button>` : '';
     };
     let lvTimer;
     $('#lv-q').addEventListener('input', (e) => { clearTimeout(lvTimer); lvTimer = setTimeout(() => { vQ = e.target.value.trim(); if (vQ) trackInteraction('search', { q: vQ }); loadVideos(true); }, 250); });
@@ -2474,68 +2901,181 @@ function renderFeaturedVideosManager(container) {
   });
 }
 
+function openPostWorkModal(onDone, existing = null) {
+  if (!state.user) return openAuthModal({ authTab: 'login', notice: 'Sign in to post a farm job or labor service.' });
+  const isEdit = Boolean(existing && existing.id);
+  const w = existing || {};
+  const bi = i18n();
+  const titleHtml = bi
+    ? bi.bilingualInputHtml({ label: 'Service / Job title', name: 'title', mlName: 'title_ml', value: w.title || '', mlValue: w.title_ml || '', placeholder: 'e.g. 4-member paddy harvesting crew', required: true, maxlength: 100 })
+    : `<div><label for="wt">Service / Job title</label><input id="wt" name="title" required maxlength="100" value="${esc(w.title || '')}" placeholder="e.g. 4-member paddy harvesting crew"></div>`;
+  const notesHtml = bi
+    ? bi.bilingualInputHtml({ label: 'Notes / Description', name: 'notes', mlName: 'notes_ml', value: w.notes || '', mlValue: w.notes_ml || '', placeholder: 'Tools included, availability days…', maxlength: 400, textarea: true })
+    : `<div><label for="wn">Notes / Description <span class="muted">(optional)</span></label><textarea id="wn" name="notes" maxlength="400" style="min-height:68px" placeholder="Tools included, availability days…">${esc(w.notes || '')}</textarea></div>`;
+  openModal(`<h2>${isEdit ? 'Edit Farm Job / Service' : esc(t('post_job', 'Post Farm Job / Service'))}</h2>
+    <p class="muted small">${isEdit ? 'Update details, rate, or availability status for this listing.' : 'Hire local crews for harvesting/weeding, or offer your tractor/spraying team.'}</p>
+    <form class="form" id="wf">
+      ${titleHtml}
+      <div class="two">
+        <div><label for="ws">Category</label><select id="ws" name="skillType">${WORK_SKILLS.map((s) => `<option value="${esc(s)}" ${s === w.skillType ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>
+        <div><label for="wc">Workers count</label><input id="wc" name="workersCount" type="number" min="1" step="1" value="${w.workersCount ?? 1}" required></div>
+      </div>
+      <div class="two">
+        <div><label for="wr">Rate (₹)</label><input id="wr" name="rate" type="number" min="1" step="1" required value="${w.rate ?? ''}" placeholder="850"></div>
+        <div><label for="wu">Per</label><input id="wu" name="rateUnit" value="${esc(w.rateUnit || 'day')}" required maxlength="20" placeholder="day / acre / hour"></div>
+      </div>
+      <div class="two">
+        <div><label for="wdin">District</label><input id="wdin" name="district" value="${esc(w.district || state.user?.district || '')}" required maxlength="60"></div>
+        <div><label for="wsdin">Sub-District / Panchayat</label><input id="wsdin" name="subDistrict" value="${esc(w.panchayath || w.subDistrict || state.user?.panchayath || state.user?.subDistrict || '')}" maxlength="80"></div>
+      </div>
+      <div class="two">
+        <div><label for="wpl">Place</label><input id="wpl" name="place" value="${esc(w.place || state.user?.place || '')}" maxlength="100"></div>
+        <div><label for="wph">Contact phone</label><input id="wph" name="phone" type="tel" required maxlength="20" value="${esc(w.phone || '')}" placeholder="10-digit mobile"></div>
+      </div>
+      ${isEdit ? `<div><label for="wst">Availability Status</label><select id="wst" name="status"><option value="open" ${w.status !== 'closed' ? 'selected' : ''}>Available</option><option value="closed" ${w.status === 'closed' ? 'selected' : ''}>Closed / Paused</option></select></div>` : ''}
+      ${notesHtml}
+      <button class="btn block" type="submit">${isEdit ? esc(t('save', 'Save Changes')) : 'Publish work listing'}</button>
+    </form>`);
+  i18n()?.bindAllBilingualGroups($('#wf'));
+  onSubmit($('#wf'), async (d) => {
+    if (isEdit) {
+      await api(`/work/${encodeURIComponent(w.id)}`, { method: 'PUT', body: d });
+      toast('Work listing updated');
+    } else {
+      await api('/work', { method: 'POST', body: d });
+      toast('Work listing published');
+    }
+    closeModal();
+    if (onDone) onDone(); else route();
+  });
+}
+
 async function workDirectoryView(container) {
   let district = '', subDistrict = '', skillType = '';
-  const ds = state.meta.districts || [];
-  const sds = state.meta.subDistricts || [];
+  const ds = window.keralaDistrictNames ? window.keralaDistrictNames() : (state.meta.districts || []);
+  let loadedRows = [];
   container.innerHTML = `
-    <div class="search">${icon('search')}<input id="wq" type="search" placeholder="Search tractor crews, harvesters, spraying, labor…" aria-label="Search work supply"></div>
+    <div class="search">${icon('search')}<input id="wq" type="search" placeholder="${esc(t('work_search_ph', 'Search tractor crews, harvesters, spraying, labor…'))}" aria-label="Search work supply"></div>
     <div class="filter-bar">
-      <select id="wskill" aria-label="Work category"><option value="">All services</option>${WORK_SKILLS.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('')}</select>
-      <select id="wd" aria-label="District"><option value="">All districts</option>${ds.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('')}</select>
-      <select id="wsd" aria-label="Sub-District"><option value="">All sub-districts</option>${sds.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('')}</select>
+      <select id="wskill" aria-label="Work category"><option value="">${esc(t('all_services', 'All services'))}</option>${WORK_SKILLS.map((s) => `<option value="${esc(s)}">${esc(i18n()?.skillLabel ? i18n().skillLabel(s) : s)}</option>`).join('')}</select>
+      <select id="wd" aria-label="District"><option value="">${esc(t('all_districts', 'All districts'))}</option>${ds.map((d) => `<option value="${esc(d)}">${esc(i18n()?.locLabel ? i18n().locLabel(d) : d)}</option>`).join('')}</select>
+      <select id="wsd" aria-label="Sub-District" disabled><option value="">${esc(t('all_panchayaths', 'All panchayaths'))}</option></select>
     </div>
     <div id="wlist" class="list two-col section"></div>`;
   const list = container.querySelector('#wlist');
+  const sdSel = container.querySelector('#wsd');
   const load = async () => {
     const q = container.querySelector('#wq').value;
-    const rows = await api('/work?' + new URLSearchParams({ ...(district && { district }), ...(subDistrict && { subDistrict }), ...(skillType && { skillType }), ...(q && { q }) }));
-    list.innerHTML = rows.length ? rows.map((w) => `
-      <article class="card item">
+    const rows = await api('/work?' + new URLSearchParams({ includeMine: '1', ...(district && { district }), ...(subDistrict && { panchayath: subDistrict }), ...(skillType && { service: skillType }), ...(q && { q }) }));
+    loadedRows = Array.isArray(rows) ? rows : [];
+    list.innerHTML = loadedRows.length ? loadedRows.map((w) => {
+      const closed = w.status === 'closed';
+      const ownerId = w.owner?.id || w.ownerId;
+      const wTitleMl = w.title_ml || '';
+      const wNotesMl = w.notes_ml || '';
+      const hasMl = Boolean(wTitleMl || wNotesMl);
+      const showMl = i18n()?.getLang() === 'ml' && hasMl;
+      const wTitle = showMl ? (wTitleMl || w.title) : w.title;
+      const wNotes = showMl ? (wNotesMl || w.notes || '') : (w.notes || '');
+      const wLoc = [w.place, locFmt(w.panchayath || w.subDistrict, w.district)].filter(Boolean).join(', ');
+      const skillLbl = i18n()?.skillLabel ? i18n().skillLabel(w.skillType) : w.skillType;
+      const rateUnitLbl = i18n()?.unitLabel ? i18n().unitLabel(w.rateUnit) : w.rateUnit;
+      const workersLbl = w.workersCount === 1 ? t('worker', 'worker') : t('workers', 'workers');
+      return `
+      <article class="card item work-card ${closed ? 'is-closed' : ''}">
         <div class="top"><div class="ico">${icon('work')}</div>
           <div class="main">
-            <div class="row spread"><b${ml(w.title)}>${esc(w.title)}</b><span class="tag">${esc(w.skillType)}</span></div>
-            <div class="price">${money(w.rate)} <small>/ ${esc(w.rateUnit)}</small> · <span class="muted small">${w.workersCount} worker${w.workersCount === 1 ? '' : 's'}</span></div>
-            <div class="muted small">${icon('pin')} ${esc([w.place, w.subDistrict, w.district].filter(Boolean).join(', '))}</div>
-            ${w.notes ? `<p class="small" style="margin:.3rem 0 0">${esc(w.notes)}</p>` : ''}
-            <div class="small contact" style="margin-top:.35rem"><span>${esc(w.owner.name)}</span><a href="tel:${esc(w.phone)}">${icon('phone')}${esc(w.phone)}</a></div>
+            <div class="row spread" style="gap:.35rem;flex-wrap:nowrap">
+              <b class="seller-prod-name" data-bi-title data-en-text="${esc(w.title)}" data-ml-text="${esc(wTitleMl || w.title)}"${ml(wTitle)}>${esc(wTitle)}</b>
+              ${w.mine
+                ? `<button type="button" class="tag work-status-pill ${closed ? 'grey' : ''}" data-tog-work="${esc(w.id)}" data-next-st="${closed ? 'open' : 'closed'}" title="Toggle availability">${closed ? esc(t('closed', 'Closed')) : esc(t('available', 'Available'))}</button>`
+                : `<span class="tag">${esc(skillLbl)}</span>`}
+            </div>
+            <div class="price currency">${money(w.rate)} <small>/ ${esc(rateUnitLbl)}</small> · <span class="muted small">${w.workersCount} ${esc(workersLbl)}${w.mine ? ` · ${esc(skillLbl)}` : ''}</span></div>
+            <div class="muted small">${icon('pin')} ${esc(wLoc)}</div>
+            ${wNotes ? `<p class="small" style="margin:.3rem 0 0" data-bi-desc data-en-text="${esc(w.notes || '')}" data-ml-text="${esc(wNotesMl || w.notes || '')}"${ml(wNotes)}>${esc(wNotes)}</p>` : ''}
+            ${hasMl ? `<button type="button" class="lang-swap-link" data-card-swap="1" data-card-state="${showMl ? 'ml' : 'en'}" style="margin-top:.25rem">${showMl ? esc(t('show_en', 'Show English')) : esc(t('show_ml', 'മലയാളം കാണുക'))}</button>` : ''}
+            <div class="small contact" style="margin-top:.35rem"><span>${esc(w.owner?.name || 'Farmer')}</span><a href="tel:${esc(w.phone)}">${icon('phone')}${esc(w.phone)}</a></div>
           </div></div>
-        ${w.mine ? `<div class="actions"><button class="btn danger small" data-del-work="${w.id}">${icon('trash')}Remove</button></div>` : ''}
-      </article>`).join('') : `<div class="empty card" style="grid-column:1/-1"><span class="big">${icon('work')}</span>No labor or work teams listed in this area yet.</div>`;
+        <div class="actions work-card-actions">
+          ${w.mine
+            ? `<button type="button" class="btn secondary small" data-edit-work="${esc(w.id)}">${icon('edit')}${esc(t('edit', 'Edit'))}</button>
+               <button type="button" class="btn danger small" data-del-work="${esc(w.id)}">${icon('trash')}${esc(t('delete', 'Delete'))}</button>`
+            : `<a class="btn small" href="tel:${esc(w.phone)}">${icon('phone')}${esc(t('call', 'Call'))}</a>
+               <button type="button" class="btn secondary small" data-msg-work="${esc(ownerId)}">${icon('message')}${esc(t('message', 'Message'))}</button>`}
+        </div>
+      </article>`;
+    }).join('')
+      : `<div class="empty card hub-work-empty" style="grid-column:1/-1">
+          <span class="big">${icon('work')}</span>
+          <b>${esc(t('no_work', 'No farm jobs or labor crews listed yet'))}</b>
+          <p class="muted small" style="max-width:340px;margin:.25rem auto .8rem">${esc(t('no_work_sub', 'Need help harvesting paddy or want to offer your spraying/tiller crew? Post the first listing in your area.'))}</p>
+          <button type="button" class="btn small" id="empty-post-work">${icon('plus')}${esc(t('post_job', 'Post Farm Job / Service'))}</button>
+        </div>`;
+    list.querySelector('#empty-post-work')?.addEventListener('click', () => openPostWorkModal(() => route()));
   };
-  $('#add-work')?.addEventListener('click', () => {
-    openModal(`<h2>Post Work / Labor Service</h2>
-      <form class="form" id="wf">
-        <div><label for="wt">Service / Team title</label><input id="wt" name="title" required maxlength="100" placeholder="e.g. 4-member paddy harvesting crew"></div>
-        <div class="two">
-          <div><label for="ws">Category</label><select id="ws" name="skillType">${WORK_SKILLS.map((s) => `<option>${esc(s)}</option>`).join('')}</select></div>
-          <div><label for="wc">Workers count</label><input id="wc" name="workersCount" type="number" min="1" step="1" value="1" required></div>
-        </div>
-        <div class="two">
-          <div><label for="wr">Rate (₹)</label><input id="wr" name="rate" type="number" min="1" step="1" required placeholder="850"></div>
-          <div><label for="wu">Per</label><input id="wu" name="rateUnit" value="day" required maxlength="20" placeholder="day / acre / hour"></div>
-        </div>
-        <div class="two">
-          <div><label for="wdin">District</label><input id="wdin" name="district" value="${esc(state.user?.district || '')}" required maxlength="60"></div>
-          <div><label for="wsdin">Sub-District / Panchayat</label><input id="wsdin" name="subDistrict" value="${esc(state.user?.subDistrict || '')}" maxlength="80"></div>
-        </div>
-        <div class="two">
-          <div><label for="wpl">Place</label><input id="wpl" name="place" value="${esc(state.user?.place || '')}" maxlength="100"></div>
-          <div><label for="wph">Contact phone</label><input id="wph" name="phone" type="tel" required maxlength="20" placeholder="10-digit mobile"></div>
-        </div>
-        <div><label for="wn">Notes <span class="muted">(optional)</span></label><textarea id="wn" name="notes" maxlength="400" style="min-height:68px" placeholder="Tools included, availability days…"></textarea></div>
-        <button class="btn block" type="submit">Publish work service</button>
-      </form>`);
-    onSubmit($('#wf'), async (d) => { await api('/work', { method: 'POST', body: d }); closeModal(); toast('Work listing published'); load(); });
-  });
   let wt;
   container.querySelector('#wq').addEventListener('input', () => { clearTimeout(wt); wt = setTimeout(load, 250); });
   container.querySelector('#wskill').addEventListener('change', (e) => { skillType = e.target.value; load(); });
-  container.querySelector('#wd').addEventListener('change', (e) => { district = e.target.value; load(); });
-  container.querySelector('#wsd').addEventListener('change', (e) => { subDistrict = e.target.value; load(); });
+  container.querySelector('#wd').addEventListener('change', (e) => {
+    district = e.target.value;
+    subDistrict = '';
+    const subList = window.keralaSubDistricts ? window.keralaSubDistricts(district) : [];
+    sdSel.innerHTML = `<option value="">${esc(t('all_panchayaths', 'All panchayaths'))}</option>${subList.map((s) => `<option value="${esc(s)}">${esc(i18n()?.locLabel ? i18n().locLabel(s) : s)}</option>`).join('')}`;
+    sdSel.disabled = !district;
+    load();
+  });
+  sdSel.addEventListener('change', (e) => { subDistrict = e.target.value; load(); });
   list.addEventListener('click', async (e) => {
+    const swapBtn = e.target.closest('[data-card-swap]');
+    if (swapBtn) {
+      const cardEl = swapBtn.closest('article');
+      const next = swapBtn.dataset.cardState === 'ml' ? 'en' : 'ml';
+      swapBtn.dataset.cardState = next;
+      swapBtn.textContent = next === 'ml' ? t('show_en', 'Show English') : t('show_ml', 'മലയാളം കാണുക');
+      const tEl = cardEl?.querySelector('[data-bi-title]');
+      const dEl = cardEl?.querySelector('[data-bi-desc]');
+      if (tEl) { tEl.textContent = next === 'ml' ? tEl.dataset.mlText : tEl.dataset.enText; tEl.lang = next; }
+      if (dEl) { dEl.textContent = next === 'ml' ? dEl.dataset.mlText : dEl.dataset.enText; dEl.lang = next; }
+      return;
+    }
+    const tog = e.target.closest('[data-tog-work]');
+    if (tog) {
+      try {
+        await api(`/work/${encodeURIComponent(tog.dataset.togWork)}`, { method: 'PUT', body: { status: tog.dataset.nextSt } });
+        toast(tog.dataset.nextSt === 'open' ? 'Marked Available' : 'Marked Closed');
+        load();
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
+    const ed = e.target.closest('[data-edit-work]');
+    if (ed) {
+      const target = loadedRows.find((r) => r.id === ed.dataset.editWork);
+      if (target) openPostWorkModal(() => route(), target);
+      return;
+    }
     const del = e.target.closest('[data-del-work]');
-    if (del && confirm('Remove this work listing?')) { await api(`/work/${del.dataset.delWork}`, { method: 'DELETE' }); toast('Removed'); load(); }
+    if (del && confirm('Delete this farm work listing permanently?')) {
+      try { await api(`/work/${encodeURIComponent(del.dataset.delWork)}`, { method: 'DELETE' }); toast('Listing deleted'); route(); }
+      catch (err) { toast(err.message, true); }
+      return;
+    }
+    const msg = e.target.closest('[data-msg-work]');
+    if (msg) {
+      if (!state.user) return openAuthModal({ authTab: 'login', notice: 'Sign in to message this crew or farmer.' });
+      try {
+        await api('/community/conversations', { method: 'POST', body: { userId: msg.dataset.msgWork } });
+        location.hash = '#/community/chats';
+      } catch (err) {
+        if (/follow/i.test(err.message)) {
+          try {
+            const res = await api('/community/follow', { method: 'POST', body: { targetUserId: msg.dataset.msgWork } });
+            if (res.status === 'accepted' && res.conversation) location.hash = '#/community/chats';
+            else { toast('Follow request sent! Chat unlocks once they accept.'); msg.disabled = true; msg.textContent = 'Requested'; }
+          } catch (e2) { toast(e2.message, true); }
+        } else toast(err.message, true);
+      }
+    }
   });
   await load();
 }
@@ -2580,31 +3120,36 @@ function productCard(p) {
   const thumb = p.photos?.[0]
     ? `<img src="${esc(p.photos[0])}" alt="${esc(p.name)}" loading="lazy">`
     : categoryPlaceholderVisual(p);
+  const isOwn = Boolean(state.user && state.user.id === p.farmerId);
+  const loc = locFmt(p.subDistrict, p.district);
+  const mlName = p.title_ml || p.name_ml || '';
+  const hasMl = Boolean(mlName);
+  const showMl = i18n()?.getLang() === 'ml' && hasMl;
+  const displayName = showMl ? mlName : p.name;
   const badge = p.stock <= 0
-    ? '<span class="tag red">Out of Stock</span>'
+    ? `<span class="tag red">${esc(t('out_of_stock', 'Out of Stock'))}</span>`
     : p.organic
-      ? '<span class="tag">Organic</span>'
+      ? `<span class="tag">${esc(t('organic', 'Organic'))}</span>`
       : p.category === 'Seeds' || p.isSeedSeller
-        ? '<span class="tag badge-expert">Seed Seller</span>'
+        ? `<span class="tag badge-expert">${esc(t('seed_seller', 'Seed Seller'))}</span>`
         : p.stock <= 5
-          ? '<span class="tag amber">Low Stock</span>'
+          ? `<span class="tag amber">${esc(t('low_stock', 'Low Stock'))}</span>`
           : p.category === 'Agri-Rentals'
             ? '<span class="tag blue">Rental</span>'
-            : '<span class="tag">In Stock</span>';
-  const isOwn = Boolean(state.user && state.user.id === p.farmerId);
-  const loc = [p.subDistrict, p.district].filter(Boolean).join(', ');
-  return `<article class="card product cat-${esc(p.category)}" data-product="${esc(p.id)}" role="button" tabindex="0" aria-label="${esc(p.name)}">
+            : `<span class="tag">${esc(t('in_stock', 'In Stock'))}</span>`;
+  return `<article class="card product cat-${esc(p.category)}" data-product="${esc(p.id)}" role="button" tabindex="0" aria-label="${esc(displayName)}">
     <div class="thumb">${thumb}${badge}</div>
     <div class="body">
-      <h3 class="prod-title"${ml(p.name)}>${esc(p.name)}</h3>
+      <h3 class="prod-title" data-bi-title data-en-text="${esc(p.name)}" data-ml-text="${esc(mlName || p.name)}"${ml(displayName)}>${esc(displayName)}</h3>
       <div class="farm"${ml(p.farmName || p.farmerName)}>${esc(p.farmName || p.farmerName)}${loc ? ` · ${esc(loc)}` : ''}</div>
-      <div class="price currency">${money(p.price)} <small>/ ${esc(p.unit)}</small></div>
+      ${hasMl ? `<button type="button" class="lang-swap-link" data-card-swap="1" data-card-state="${showMl ? 'ml' : 'en'}">${showMl ? esc(t('show_en', 'Show English')) : esc(t('show_ml', 'മലയാളം കാണുക'))}</button>` : ''}
+      <div class="price currency">${money(p.price)} <small>/ ${esc(i18n()?.unitLabel ? i18n().unitLabel(p.unit) : p.unit)}</small></div>
       ${harvest(p.harvestDate) ? `<div class="harv ${harvest(p.harvestDate).due ? 'due' : ''}" title="${esc(harvest(p.harvestDate).text)}">${icon('calendar')}${harvest(p.harvestDate, { short: true }).text}</div>` : ''}
       ${isOwn
-        ? `<div class="prod-actions"><span class="muted small">Your listing · ${p.stock} ${esc(p.unit)} left</span></div>`
+        ? `<div class="prod-actions"><span class="muted small">${esc(t('your_listing', 'Your listing'))} · ${p.stock} ${esc(i18n()?.unitLabel ? i18n().unitLabel(p.unit) : p.unit)} ${esc(t('left_word', 'left'))}</span></div>`
         : `<div class="prod-actions">
-            <button type="button" class="btn-add-cart" data-quick-add="${esc(p.id)}" ${p.stock <= 0 ? 'disabled' : ''}>${icon('cart')}<span>Add</span></button>
-            <button type="button" class="btn-buy-now" data-quick-buy="${esc(p.id)}" ${p.stock <= 0 ? 'disabled' : ''}>Buy Now</button>
+            <button type="button" class="btn-add-cart" data-quick-add="${esc(p.id)}" ${p.stock <= 0 ? 'disabled' : ''}>${icon('cart')}<span>${esc(t('add_short', 'Add'))}</span></button>
+            <button type="button" class="btn-buy-now" data-quick-buy="${esc(p.id)}" ${p.stock <= 0 ? 'disabled' : ''}>${esc(t('buy_now', 'Buy Now'))}</button>
           </div>`}
     </div>
   </article>`;
@@ -2811,98 +3356,308 @@ function openCheckoutModal(items, { fromCart = false } = {}) {
   });
 }
 
-async function showProduct(id) {
-  const [p, trace] = await Promise.all([api(`/products/${id}`), api(`/trace/${id}`)]);
+function farmlandCard(f) {
+  const isOffer = f.type !== 'request';
+  const loc = locFmt(f.panchayath || f.subDistrict, f.district);
+  const img = f.photoUrl || f.photos?.[0] || '';
+  const fTitleMl = f.title_ml || '';
+  const fDescMl = f.description_ml || '';
+  const hasMl = Boolean(fTitleMl || fDescMl);
+  const showMl = i18n()?.getLang() === 'ml' && hasMl;
+  const fTitle = showMl ? (fTitleMl || f.title) : f.title;
+  const fDesc = showMl ? (fDescMl || f.description || '') : (f.description || '');
+  return `<article class="card land-card ${isOffer ? 'is-offer' : 'is-request'}">
+    ${img ? `<div class="land-thumb"><img src="${esc(img)}" alt="${esc(fTitle)}" loading="lazy"></div>` : ''}
+    <div class="land-body">
+      <div class="row spread" style="gap:.4rem;align-items:center">
+        <span class="land-badge ${isOffer ? 'offer' : 'request'}">${isOffer ? esc(t('land_available', 'Land Available')) : esc(t('need_land', 'Need Land'))}</span>
+        <span class="muted small">${when(f.updatedAt || f.createdAt)}</span>
+      </div>
+      <h3 class="land-title" data-bi-title data-en-text="${esc(f.title)}" data-ml-text="${esc(fTitleMl || f.title)}"${ml(fTitle)}>${esc(fTitle)}</h3>
+      <div class="land-specs">
+        <span><b>${esc(t('area_lbl', 'Area:'))}</b> ${esc(f.area)}</span>
+        <span class="currency"><b>${isOffer ? esc(t('rent_lbl', 'Rent:')) : esc(t('budget_lbl', 'Budget:'))}</b> ${esc(f.priceText)}</span>
+        ${f.soilWater ? `<span><b>${esc(t('soil_water_lbl', 'Soil/Water:'))}</b> ${esc(f.soilWater)}</span>` : ''}
+        <span>${icon('pin')} ${esc(loc || 'Kerala')}</span>
+      </div>
+      ${fDesc ? `<p class="small muted land-desc" data-bi-desc data-en-text="${esc(f.description || '')}" data-ml-text="${esc(fDescMl || f.description || '')}"${ml(fDesc)}>${esc(fDesc)}</p>` : ''}
+      ${hasMl ? `<button type="button" class="lang-swap-link" data-card-swap="1" data-card-state="${showMl ? 'ml' : 'en'}" style="margin-bottom:.35rem">${showMl ? esc(t('show_en', 'Show English')) : esc(t('show_ml', 'മലയാളം കാണുക'))}</button>` : ''}
+      <div class="land-foot">
+        <div class="row" style="gap:.45rem;align-items:center;min-width:0">
+          ${avatar(f.owner || { name: 'Member' }, 'sm')}
+          <span class="small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(f.owner?.name || 'Member')}</b></span>
+        </div>
+        <div class="row" style="gap:.35rem;flex-wrap:wrap">
+          ${f.mine
+            ? `<button type="button" class="btn secondary small" data-land-edit="${esc(f.id)}">${icon('edit')}${esc(t('edit', 'Edit'))}</button>
+               <button type="button" class="btn danger small" data-land-del="${esc(f.id)}">${icon('trash')}${esc(t('delete', 'Delete'))}</button>`
+            : `<button type="button" class="btn small" data-land-chat="${esc(f.ownerId)}">${icon('message')}${esc(t('chat_discuss', 'Chat to Discuss'))}</button>`}
+        </div>
+      </div>
+    </div>
+  </article>`;
+}
+
+function openFarmlandModal(onDone, existing = null) {
+  if (!state.user) return openAuthModal({ authTab: 'login', notice: 'Sign in to post farmland or a land request.' });
+  const isEdit = Boolean(existing && existing.id);
+  const f = existing || {};
+  const bi = i18n();
+  const flTitleHtml = bi
+    ? bi.bilingualInputHtml({ label: 'Title', name: 'title', mlName: 'title_ml', value: f.title || '', mlValue: f.title_ml || '', placeholder: 'e.g. 2 Acres Fertile Paddy Land near Canal', required: true, maxlength: 120 })
+    : `<div><label>Title</label><input name="title" required maxlength="120" value="${esc(f.title || '')}" placeholder="e.g. 2 Acres Fertile Paddy Land near Canal"></div>`;
+  const flDescHtml = bi
+    ? bi.bilingualInputHtml({ label: 'Description', name: 'description', mlName: 'description_ml', value: f.description || '', mlValue: f.description_ml || '', placeholder: 'Lease duration, crops suited, road/water access…', maxlength: 1000, textarea: true })
+    : `<div><label>Description <span class="muted">(optional)</span></label><textarea name="description" maxlength="1000" style="min-height:74px" placeholder="Lease duration, crops suited, road/water access…">${esc(f.description || '')}</textarea></div>`;
+  openModal(`<h2>${isEdit ? 'Edit Farmland Post' : 'Post Farmland Lease / Request'}</h2>
+    <p class="muted small">Offer idle farmable land for lease, or post what kind of land you need for farming.</p>
+    <form class="form" id="fl-f">
+      <div>
+        <label>Post Type</label>
+        <div class="pay-options" style="grid-template-columns:1fr 1fr">
+          <label class="pay-opt"><input type="radio" name="type" value="offer" ${f.type !== 'request' ? 'checked' : ''}><span><b>${esc(t('land_available', 'Land Available'))}</b></span></label>
+          <label class="pay-opt"><input type="radio" name="type" value="request" ${f.type === 'request' ? 'checked' : ''}><span><b>${esc(t('need_land', 'Need Land'))}</b></span></label>
+        </div>
+      </div>
+      ${flTitleHtml}
+      <div class="two">
+        <div><label>Area / Size</label><input name="area" required maxlength="60" value="${esc(f.area || '')}" placeholder="e.g. 2 Acres / 50 Cents"></div>
+        <div><label>Price / Budget</label><input name="priceText" required maxlength="60" value="${esc(f.priceText || '')}" placeholder="e.g. ₹ 15,000 / year"></div>
+      </div>
+      <div><label>Soil &amp; Water Info <span class="muted">(optional)</span></label><input name="soilWater" maxlength="140" value="${esc(f.soilWater || '')}" placeholder="e.g. Red soil, Well / Canal irrigation, Road access"></div>
+      <div class="two">
+        <div><label for="fl-dist">District</label><select id="fl-dist" name="district" required></select></div>
+        <div><label for="fl-panch">Sub-District / Panchayath</label><select id="fl-panch" name="panchayath"></select></div>
+      </div>
+      ${flDescHtml}
+      <div><label>Photo URL <span class="muted">(optional)</span></label><input name="photoUrl" type="url" value="${esc(f.photoUrl?.startsWith('http') ? f.photoUrl : '')}" placeholder="https://example.com/land.jpg"></div>
+      ${pickerHtml(2, 'Upload Farmland Photo')}
+      <button class="btn block" type="submit">${isEdit ? esc(t('save', 'Save Changes')) : 'Publish Farmland Post'}</button>
+    </form>`);
+  i18n()?.bindAllBilingualGroups($('#fl-f'));
+  window.bindDistrictPair?.($('#fl-dist'), $('#fl-panch'), {
+    initialDistrict: f.district || state.user?.district || '',
+    initialSubDistrict: f.panchayath || f.subDistrict || state.user?.panchayath || state.user?.subDistrict || '',
+    extraDistricts: state.meta.districts || [],
+  });
+  const form = $('#fl-f');
+  const picker = photoPicker(form.querySelector('.picker'), { max: 2 });
+  onSubmit(form, async (d) => {
+    const up = picker.count() ? await picker.upload() : { photos: [] };
+    const payload = { ...d, photos: up.photos };
+    if (isEdit) {
+      await api(`/farmland/${encodeURIComponent(f.id)}`, { method: 'PUT', body: payload });
+      toast('Farmland post updated');
+    } else {
+      await api('/farmland', { method: 'POST', body: payload });
+      toast('Farmland post published!');
+    }
+    closeModal();
+    if (onDone) onDone();
+  });
+}
+
+async function renderProductDetailPage(id) {
+  window.scrollTo(0, 0);
+  view.innerHTML = `<div class="card empty section"><span class="muted">Loading product details…</span></div>`;
+  const [p, trace] = await Promise.all([
+    api(`/listings/${encodeURIComponent(id)}`),
+    api(`/trace/${encodeURIComponent(id)}`).catch(() => []),
+  ]);
+  const related = Array.isArray(p.related) ? p.related : [];
   const listing = trace.find((t) => t.type === 'PRODUCT_LISTED');
   const sold = trace.filter((t) => t.type === 'ORDER_DELIVERED').length;
   const isOwn = Boolean(state.user && state.user.id === p.farmerId);
+  const loc = locFmt(p.subDistrict, p.district);
+  const mlTitle = p.title_ml || p.name_ml || '';
+  const mlDesc = p.description_ml || '';
+  const hasMl = Boolean(mlTitle || mlDesc);
+  let showMl = (i18n()?.getLang() === 'ml') && hasMl;
+  const heroMedia = p.photos?.length
+    ? `<img class="pdp-hero-img" id="pdp-hero-img" src="${esc(p.photos[0])}" alt="${esc(p.name)}">`
+    : `<div class="pdp-hero-ph">${categoryPlaceholderVisual(p)}</div>`;
   let qty = 1;
-  openModal(`
-    <div class="pd-gallery">
-      ${p.photos?.length ? `<img class="pd-hero-img" id="pd-hero-img" src="${esc(p.photos[0])}" alt="${esc(p.name)}">` : `<div class="pd-hero-ph">${categoryPlaceholderVisual(p)}</div>`}
-      ${p.photos?.length > 1 ? `<div class="pd-thumbs">${p.photos.map((src, i) => `<button type="button" class="pd-thumb ${i === 0 ? 'active' : ''}" data-pd-src="${esc(src)}"><img src="${esc(src)}" alt=""></button>`).join('')}</div>` : ''}
-    </div>
-    <div class="row" style="gap:.35rem;margin-top:.65rem;flex-wrap:wrap">
-      <span class="tag grey">${esc(p.category)}</span>
-      ${p.organic ? '<span class="tag">Organic / Verified</span>' : ''}
-      ${p.isSeedSeller ? '<span class="tag badge-expert">Seed Sellers Corner</span>' : ''}
-      ${sold ? `<span class="tag grey">${sold} delivered</span>` : ''}
-    </div>
-    <h2 style="margin:.45rem 0 .25rem"${ml(p.name)}>${esc(p.name)}</h2>
-    <div class="row spread" style="align-items:baseline">
-      <span class="price" style="font-size:1.45rem">${money(p.price)} <small>/ ${esc(p.unit)}</small></span>
-      <span class="small ${p.stock > 0 ? 'ok' : 'bad'}"><b>${p.stock}</b> ${esc(p.unit)} in stock</span>
-    </div>
-    <div class="pd-seller card section">
-      <div>
-        <a class="who" href="#/farmer/${esc(p.farmerId)}" data-close${ml(p.farmName || p.farmerName)}>${esc(p.farmName || p.farmerName)}</a>
-        <div class="muted small">${icon('pin')}${esc([p.subDistrict, p.district].filter(Boolean).join(', '))}</div>
-      </div>
-      ${!isOwn ? `<button type="button" class="btn secondary small" id="pd-chat-seller">${icon('message')}Chat with Seller</button>` : ''}
-    </div>
-    ${p.description ? `<p class="section">${esc(p.description)}</p>` : ''}
-    ${p.youtubeUrl ? `<div class="section">${youtubeCard(p.youtubeUrl, p.name)}</div>` : ''}
-    ${listing ? `<details class="section"><summary class="small">${icon('ledger')}<b>Verified on blockchain</b> · block #${listing.block}</summary>
-      <div class="small muted" style="margin-top:.4rem">Listed by seller wallet <span class="mono">${esc(short(listing.from, 18))}</span>. Signature verified. ${trace.length} ledger event(s). <a href="#/ledger" data-close>View ledger</a></div></details>` : ''}
-    ${isOwn ? `<div class="muted small section">This is your own listing. Manage stock &amp; price inside <a href="#/hub" data-close>Seller &amp; Work Hub</a>.</div>`
-      : p.stock <= 0 ? '<div class="empty section">Currently out of stock.</div>'
-      : `<div class="pd-buy-bar section">
-          <div class="qty-stepper" aria-label="Quantity">
-            <button type="button" id="pd-dec" aria-label="Decrease quantity">−</button>
-            <span id="pd-qty">1</span>
-            <button type="button" id="pd-inc" aria-label="Increase quantity">+</button>
-          </div>
-          <div class="row" style="flex:1;gap:.45rem">
-            <button type="button" class="btn secondary" style="flex:1" id="pd-add-cart">${icon('cart')}Add to Cart</button>
-            <button type="button" class="btn" style="flex:1" id="pd-buy-now">Buy Now</button>
-          </div>
-        </div>`}`);
 
-  bindYouTubePlayers($('#modal-body'));
-  $('#modal-body').querySelectorAll('[data-pd-src]').forEach((btn) => {
+  view.innerHTML = `
+    <nav class="pdp-crumb" aria-label="Breadcrumb">
+      <a href="#/market">${icon('back')}<span>${esc(t('back_market', 'Back to Marketplace'))}</span></a>
+      <span class="muted">/</span>
+      <span class="muted">${esc(i18n()?.catLabel(p.category) || p.category)}</span>
+    </nav>
+
+    <div class="pdp-layout">
+      <div class="card pdp-media">
+        ${heroMedia}
+        ${p.photos?.length > 1 ? `<div class="pd-thumbs">${p.photos.map((src, i) => `<button type="button" class="pd-thumb ${i === 0 ? 'active' : ''}" data-pdp-src="${esc(src)}"><img src="${esc(src)}" alt=""></button>`).join('')}</div>` : ''}
+      </div>
+
+      <div class="card pdp-info">
+        <div class="row spread" style="gap:.4rem;flex-wrap:wrap">
+          <div class="row" style="gap:.35rem;flex-wrap:wrap">
+            <span class="tag grey">${esc(i18n()?.catLabel(p.category) || p.category)}</span>
+            ${p.organic ? `<span class="tag">${esc(t('organic', 'Organic'))}</span>` : ''}
+            ${p.isSeedSeller ? `<span class="tag badge-expert">${esc(t('seed_seller', 'Seed Seller'))}</span>` : ''}
+            <span class="tag">${esc(t('verified_seller', 'Verified Seller'))}</span>
+            ${listing ? `<span class="tag" title="Block #${listing.block}">${icon('shield')}Blockchain-verified</span>` : ''}
+          </div>
+          ${hasMl ? `<button type="button" class="lang-swap-link" id="pdp-lang-swap">${showMl ? esc(t('show_en', 'Show English')) : esc(t('show_ml', 'മലയാളം കാണുക'))}</button>` : ''}
+        </div>
+        <h1 class="pdp-title" id="pdp-title"${ml(showMl ? (mlTitle || p.name) : p.name)}>${esc(showMl ? (mlTitle || p.name) : p.name)}</h1>
+        <div class="pdp-seller-line">
+          <a href="#/farmer/${esc(p.farmerId)}"><b${ml(p.farmName || p.farmerName)}>${esc(p.farmName || p.farmerName)}</b></a>
+          ${loc ? `<span class="muted small">· ${esc(loc)}</span>` : ''}
+        </div>
+        <div class="pdp-rating muted small">★ 4.8 ${sold ? `· ${sold} delivered` : '· Direct farm listing'}</div>
+
+        <div class="pdp-price-block">
+          <div class="pdp-price currency">${money(p.price)} <small>/ ${esc(p.unit)}</small></div>
+          <div class="small ${p.stock > 0 ? 'ok' : 'bad'}"><b>${p.stock > 0 ? `${esc(t('in_stock', 'In Stock'))} · ${p.stock} ${esc(p.unit)}` : esc(t('out_of_stock', 'Out of Stock'))}</b></div>
+          ${p.harvestDate ? `<div style="margin-top:.35rem">${harvestTag(p.harvestDate)}</div>` : ''}
+        </div>
+
+        <div class="pdp-specs">
+          <h3>Highlights &amp; Specifications</h3>
+          <table>
+            <tbody>
+              <tr><th>Category</th><td>${esc(p.category)}</td></tr>
+              <tr><th>Unit</th><td>${esc(p.unit)}</td></tr>
+              <tr><th>Origin / District</th><td>${esc(loc || 'Kerala')}</td></tr>
+              <tr><th>Farming Method</th><td>${p.organic ? 'Organic / Certified' : 'Standard Farm Grown'}</td></tr>
+              <tr><th>Payment</th><td>${online() ? 'Razorpay Escrow &amp; COD' : 'Escrow Wallet &amp; COD'}</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        ${(p.description || mlDesc) ? `<div class="pdp-desc"><h3>Description</h3><p id="pdp-desc"${ml(showMl ? (mlDesc || p.description) : p.description)}>${esc(showMl ? (mlDesc || p.description) : p.description)}</p></div>` : ''}
+        ${p.youtubeUrl ? `<div class="section">${youtubeCard(p.youtubeUrl, p.name)}</div>` : ''}
+        ${listing ? `<details class="pdp-chain"><summary class="small">${icon('ledger')}<b>Blockchain Provenance</b> · Block #${listing.block}</summary>
+          <div class="small muted" style="margin-top:.35rem">Seller wallet: <span class="mono">${esc(short(listing.from, 18))}</span> · ${trace.length} ledger event(s). <a href="#/ledger">Explore Ledger</a></div></details>` : ''}
+      </div>
+
+      <aside class="card pdp-buy-box" aria-label="Purchase options">
+        <div class="pdp-buy-price currency">${money(p.price)} <small>/ ${esc(p.unit)}</small></div>
+        ${isOwn
+          ? `<div class="muted small">This is your own listing. Manage stock and price inside <a href="#/hub/store">Seller &amp; Work Hub</a>.</div>`
+          : p.stock <= 0
+            ? `<div class="empty small">Currently out of stock.</div>`
+            : `<div class="pdp-qty-row">
+                <span class="small muted">Quantity</span>
+                <div class="qty-stepper">
+                  <button type="button" id="pdp-dec" aria-label="Decrease quantity">−</button>
+                  <span id="pdp-qty">1</span>
+                  <button type="button" id="pdp-inc" aria-label="Increase quantity">+</button>
+                </div>
+              </div>
+              <div class="pdp-sub-row currency"><span>Subtotal</span><b id="pdp-sub">${money(p.price)}</b></div>
+              <button type="button" class="btn block pdp-btn-buy" id="pdp-buy-now">${esc(t('buy_now', 'Buy Now'))}</button>
+              <button type="button" class="btn secondary block pdp-btn-cart" id="pdp-add-cart">${icon('cart')}${esc(t('add_to_cart', 'Add to Cart'))}</button>`}
+
+        <div class="pdp-trust">
+          <div>${icon('shield')}<span>${esc(t('escrow_protected', 'Escrow Protected'))}</span></div>
+          <div>${icon('truck')}<span>${esc(t('cod_available', 'Cash on Delivery Available'))}</span></div>
+          <div>${icon('leaf')}<span>${esc(t('direct_from_farm', 'Direct from Farm'))}</span></div>
+        </div>
+
+        <div class="pdp-seller-card">
+          <div class="row" style="gap:.55rem;align-items:center">
+            ${avatar({ name: p.farmName || p.farmerName }, 'sm')}
+            <div style="min-width:0">
+              <b style="display:block;font-size:.88rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.farmName || p.farmerName)}</b>
+              <span class="muted small">${esc(loc || 'Kerala')}</span>
+            </div>
+          </div>
+          ${!isOwn ? `<button type="button" class="btn secondary small block" id="pdp-chat-seller" style="margin-top:.55rem">${icon('message')}${esc(t('chat_seller', 'Chat with Seller'))}</button>` : ''}
+        </div>
+      </aside>
+    </div>
+
+    ${related.length ? `<section class="pdp-related">
+      <h2>${esc(t('related_products', 'Related Products'))}</h2>
+      <div class="grid pdp-rel-grid" id="pdp-rel-grid">${related.map(productCard).join('')}</div>
+    </section>` : ''}`;
+
+  bindYouTubePlayers(view);
+  $('#pdp-lang-swap')?.addEventListener('click', () => {
+    showMl = !showMl;
+    const tEl = $('#pdp-title'), dEl = $('#pdp-desc'), btn = $('#pdp-lang-swap');
+    const nextTitle = showMl ? (mlTitle || p.name) : p.name;
+    const nextDesc = showMl ? (mlDesc || p.description || '') : (p.description || '');
+    if (tEl) { tEl.textContent = nextTitle; tEl.lang = showMl ? 'ml' : 'en'; }
+    if (dEl) { dEl.textContent = nextDesc; dEl.lang = showMl ? 'ml' : 'en'; }
+    if (btn) btn.textContent = showMl ? t('show_en', 'Show English') : t('show_ml', 'മലയാളം കാണുക');
+  });
+  view.querySelectorAll('[data-pdp-src]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      $('#pd-hero-img').src = btn.dataset.pdSrc;
-      $('#modal-body').querySelectorAll('.pd-thumb').forEach((x) => x.classList.toggle('active', x === btn));
+      $('#pdp-hero-img').src = btn.dataset.pdpSrc;
+      view.querySelectorAll('.pd-thumb').forEach((x) => x.classList.toggle('active', x === btn));
     });
   });
-  $('#pd-chat-seller')?.addEventListener('click', async () => {
-    if (!state.user) return openAuthModal({ authTab: 'login', notice: 'Sign in to chat with this seller.' });
-    try {
-      await api('/community/conversations', { method: 'POST', body: { userId: p.farmerId } });
-      closeModal();
-      location.hash = '#/community/chats';
-    } catch (err) {
-      if (/follow/i.test(err.message)) {
-        try {
-          const res = await api('/community/follow', { method: 'POST', body: { targetUserId: p.farmerId } });
-          if (res.status === 'accepted' && res.conversation) {
-            closeModal();
-            location.hash = '#/community/chats';
-          } else {
-            toast('Follow request sent to seller! Chat unlocks once they accept.');
-            const btn = $('#pd-chat-seller');
-            if (btn) { btn.disabled = true; btn.textContent = 'Request Sent'; }
-          }
-        } catch (e2) { toast(e2.message, true); }
-      } else {
-        toast(err.message, true);
-      }
-    }
-  });
-  const syncQty = () => { const el = $('#pd-qty'); if (el) el.textContent = String(qty); };
-  $('#pd-dec')?.addEventListener('click', () => { qty = Math.max(1, qty - 1); syncQty(); });
-  $('#pd-inc')?.addEventListener('click', () => { qty = Math.min(p.stock, qty + 1); syncQty(); });
-  $('#pd-add-cart')?.addEventListener('click', () => {
-    cartStore.add(p, qty);
-    toast(`Added ${qty} ${p.unit} of ${p.name} to cart`);
-    closeModal();
-  });
-  $('#pd-buy-now')?.addEventListener('click', () => {
+
+  const syncQty = () => {
+    const qEl = $('#pdp-qty'), sEl = $('#pdp-sub');
+    if (qEl) qEl.textContent = String(qty);
+    if (sEl) sEl.textContent = money(qty * p.price);
+  };
+  $('#pdp-dec')?.addEventListener('click', () => { qty = Math.max(1, qty - 1); syncQty(); });
+  $('#pdp-inc')?.addEventListener('click', () => { qty = Math.min(p.stock, qty + 1); syncQty(); });
+  $('#pdp-add-cart')?.addEventListener('click', () => { cartStore.add(p, qty); toast(`Added ${qty} ${p.unit} of ${p.name} to cart`); });
+  $('#pdp-buy-now')?.addEventListener('click', () => {
     openCheckoutModal([{
       productId: p.id, name: p.name, unit: p.unit, price: p.price, stock: p.stock,
       quantity: qty, photo: p.photos?.[0] || '', farmerId: p.farmerId, farmerName: p.farmName || p.farmerName,
     }], { fromCart: false });
   });
+  $('#pdp-chat-seller')?.addEventListener('click', async () => {
+    if (!state.user) return openAuthModal({ authTab: 'login', notice: 'Sign in to chat with this seller.' });
+    try {
+      await api('/community/conversations', { method: 'POST', body: { userId: p.farmerId } });
+      location.hash = '#/community/chats';
+    } catch (err) {
+      if (/follow/i.test(err.message)) {
+        try {
+          const res = await api('/community/follow', { method: 'POST', body: { targetUserId: p.farmerId } });
+          if (res.status === 'accepted' && res.conversation) location.hash = '#/community/chats';
+          else { toast('Follow request sent to seller!'); const b = $('#pdp-chat-seller'); if (b) { b.disabled = true; b.textContent = 'Request Sent'; } }
+        } catch (e2) { toast(e2.message, true); }
+      } else toast(err.message, true);
+    }
+  });
+
+  const relMap = new Map(related.map((r) => [r.id, r]));
+  $('#pdp-rel-grid')?.addEventListener('click', (e) => {
+    const swapBtn = e.target.closest('[data-card-swap]');
+    if (swapBtn) {
+      e.stopPropagation();
+      const cardEl = swapBtn.closest('article');
+      const next = swapBtn.dataset.cardState === 'ml' ? 'en' : 'ml';
+      swapBtn.dataset.cardState = next;
+      swapBtn.textContent = next === 'ml' ? t('show_en', 'Show English') : t('show_ml', 'മലയാളം കാണുക');
+      const tEl = cardEl?.querySelector('[data-bi-title]');
+      if (tEl) { tEl.textContent = next === 'ml' ? tEl.dataset.mlText : tEl.dataset.enText; tEl.lang = next; }
+      return;
+    }
+    const addB = e.target.closest('[data-quick-add]');
+    if (addB) {
+      e.stopPropagation();
+      const rp = relMap.get(addB.dataset.quickAdd);
+      if (rp) { cartStore.add(rp, 1); toast(`Added ${rp.name} to cart`); }
+      return;
+    }
+    const buyB = e.target.closest('[data-quick-buy]');
+    if (buyB) {
+      e.stopPropagation();
+      const rp = relMap.get(buyB.dataset.quickBuy);
+      if (rp) openCheckoutModal([{ productId: rp.id, name: rp.name, unit: rp.unit, price: rp.price, stock: rp.stock, quantity: 1, photo: rp.photos?.[0] || '', farmerId: rp.farmerId, farmerName: rp.farmName || rp.farmerName }], { fromCart: false });
+      return;
+    }
+    const card = e.target.closest('[data-product]');
+    if (card) location.hash = `#/market/${encodeURIComponent(card.dataset.product)}`;
+  });
+}
+
+async function showProduct(id) {
+  closeModal();
+  location.hash = `#/market/${encodeURIComponent(id)}`;
 }
 
 async function payOrder(o) {
@@ -2932,21 +3687,168 @@ async function payOrder(o) {
   });
 }
 
+function openCancelOrderModal(o, onDone) {
+  const shortId = esc(o.id.slice(0, 6).toUpperCase());
+  openModal(`<h2>Cancel order #${shortId}?</h2>
+    <p class="muted small">Cancelling <b>${esc(o.productName)}</b> (${o.quantity} ${esc(o.unit)} · ${money(o.total)}) will immediately restore product stock and notify the seller.</p>
+    <form class="form section" id="cancel-ord-f">
+      <div>
+        <label for="co-reason">Reason <span class="muted">(optional)</span></label>
+        <select id="co-reason" name="reason">
+          <option value="">Select a reason…</option>
+          <option value="Ordered by mistake">Ordered by mistake</option>
+          <option value="Found a better price">Found a better price</option>
+          <option value="Delivery takes too long">Delivery takes too long</option>
+          <option value="Other">Other</option>
+        </select>
+      </div>
+      <div class="row" style="gap:.5rem;margin-top:.25rem">
+        <button type="button" class="btn secondary" style="flex:1" data-close>${esc(t('keep_order', 'Keep Order'))}</button>
+        <button type="submit" class="btn danger" style="flex:1">${esc(t('confirm_cancel', 'Yes, Cancel Order'))}</button>
+      </div>
+    </form>`, { close: false });
+  onSubmit($('#cancel-ord-f'), async (d) => {
+    await api(`/orders/${encodeURIComponent(o.id)}/cancel`, { method: 'POST', body: { reason: d.reason || '' } });
+    closeModal();
+    toast(`Order #${o.id.slice(0, 6).toUpperCase()} cancelled · stock restored`);
+    await refreshUser();
+    if (onDone) onDone(); else route();
+  });
+}
+
+function cancelCountdownText(o) {
+  const targetMs = o.delete_after ? new Date(o.delete_after).getTime() : (o.deleteAfter || ((o.cancelledAt || o.updatedAt || Date.now()) + 3600000));
+  const mins = Math.max(0, Math.ceil((targetMs - Date.now()) / 60000));
+  return mins > 0 ? `Auto-removes in ${mins} min` : 'Auto-removing soon';
+}
+
+function openOrderDetailsModal(o, role = 'consumer') {
+  const shortId = esc(o.id.slice(0, 6).toUpperCase());
+  const isCancelled = o.status === 'CANCELLED';
+  const stepMap = { PENDING_PAYMENT: 0, PENDING: 1, PLACED: 1, CONFIRMED: 2, PACKED: 3, SHIPPED: 4, DELIVERED: 5 };
+  const labelMap = {
+    PENDING_PAYMENT: ['Awaiting Payment', 'amber'], PENDING: [t('pending', 'Pending'), 'amber'], PLACED: [t('pending', 'Pending'), 'amber'],
+    CONFIRMED: [t('confirmed', 'Confirmed'), 'blue'], PACKED: [t('packed', 'Packed'), 'blue'], SHIPPED: [t('shipped', 'Shipped'), 'blue'],
+    DELIVERED: [t('delivered', 'Delivered'), ''], REJECTED: ['Rejected', 'grey'], CANCELLED: [t('cancelled', 'Cancelled'), 'red'],
+  };
+  const [stLabel, stColor] = labelMap[o.status] || [o.status, 'grey'];
+  const step = stepMap[o.status] ?? 0;
+  const stageNames = [t('pending', 'Pending'), t('confirmed', 'Confirmed'), t('packed', 'Packed'), t('shipped', 'Shipped'), t('delivered', 'Delivered')];
+  const oTitle = biPick(o, 'productName') || o.productName;
+  const payMethodLabel = o.paymentMethod === 'COD' ? 'Cash on Delivery' : (online() ? 'Escrow / Razorpay Test Mode' : 'Escrow Wallet');
+  const payStatusLabel = o.payment?.status === 'REFUND_PENDING' ? 'Refund Pending'
+    : o.payment?.status === 'RELEASED' ? 'Escrow Released'
+      : o.payment?.status === 'COLLECTED' ? 'Paid on Delivery'
+        : o.payment?.status === 'CANCELLED' ? 'Cancelled'
+          : o.paymentMethod === 'COD' ? 'Pay on Delivery' : 'Held in Escrow';
+  const canCancel = role === 'consumer' && ['PENDING_PAYMENT', 'PENDING', 'PLACED', 'CONFIRMED'].includes(o.status);
+  const sub = Number(o.subtotal ?? (o.price * o.quantity));
+  const fee = Number(o.deliveryFee ?? 0);
+  const thumb = o.productPhoto
+    ? `<img src="${esc(o.productPhoto)}" alt="${esc(o.productName)}">`
+    : categoryPlaceholderVisual({ category: o.productCategory || 'Other' });
+  const sellerLoc = [o.sellerSubDistrict, o.sellerDistrict].filter(Boolean).join(', ');
+
+  openModal(`<div class="od-wrap">
+    <div class="row spread" style="gap:.5rem;align-items:center;margin-bottom:.65rem">
+      <div><h2 style="margin:0">Order #${shortId}</h2><div class="muted small">Ordered on ${when(o.createdAt)}</div></div>
+      <span class="tag ${stColor}">${stLabel}</span>
+    </div>
+
+    <div class="od-hero card">
+      <div class="od-thumb">${thumb}</div>
+      <div class="od-prod-info">
+        <div class="row" style="gap:.3rem;flex-wrap:wrap;margin-bottom:.2rem">
+          <span class="tag grey">${esc(o.productCategory || 'Produce')}</span>
+          ${o.productOrganic ? '<span class="tag">Organic</span>' : ''}
+          ${o.productIsSeedSeller ? '<span class="tag badge-expert">Seed Seller</span>' : ''}
+          ${o.txs?.length ? `<span class="tag" title="Block #${o.txs[0].block}">${icon('shield')}Verified</span>` : ''}
+        </div>
+        <b class="od-title"${ml(oTitle)}>${esc(oTitle)}</b>
+        <div class="muted small">${o.quantity} ${esc(o.unit)} × <span class="currency">${money(o.price)}</span></div>
+        <div class="od-price-box currency">
+          <div><span>Subtotal</span><b>${money(sub)}</b></div>
+          <div><span>Delivery fee</span><b>${fee === 0 ? 'Free' : money(fee)}</b></div>
+          <div class="grand"><span>Total</span><b>${money(o.total)}</b></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card od-section">
+      <div class="row spread" style="flex-wrap:wrap;gap:.35rem">
+        <b>Order Status &amp; Timeline</b>
+        <span class="muted small">Updated ${when(o.updatedAt || o.createdAt)}</span>
+      </div>
+      ${isCancelled
+        ? `<div class="order-cancelled-note">
+            <div><b>Cancelled · ${cancelCountdownText(o)}</b></div>
+            <div>Cancelled on ${when(o.cancelled_at || o.cancelledAt || o.updatedAt)}${o.cancelReason ? ` · Reason: ${esc(o.cancelReason)}` : ''} · Stock restored.</div>
+          </div>`
+        : (step > 0 ? `<div class="order-stepper" style="margin-top:.6rem">${stageNames.map((nm, idx) => `<span class="${step >= idx + 1 ? 'done' : ''}"><i></i>${nm}</span>`).join('')}</div>` : '')}
+      <div class="od-meta-grid">
+        <div><span class="muted small">Payment Method</span><b>${esc(payMethodLabel)}</b></div>
+        <div><span class="muted small">Payment Status</span><b>${esc(payStatusLabel)}</b></div>
+      </div>
+    </div>
+
+    <div class="od-cards-two">
+      <div class="card od-section">
+        <div class="muted small" style="margin-bottom:.25rem">Seller</div>
+        <b>${esc(o.farmerName || 'Seller')}</b>
+        ${sellerLoc ? `<div class="muted small">${icon('pin')} ${esc(sellerLoc)}</div>` : ''}
+        ${role === 'consumer' && o.farmerId ? `<button type="button" class="btn secondary small" id="od-chat-seller" style="margin-top:.55rem">${icon('message')}Chat with Seller</button>` : ''}
+      </div>
+      <div class="card od-section">
+        <div class="muted small" style="margin-bottom:.25rem">Delivery Address</div>
+        <b>${esc(o.buyerName || state.user?.name || 'Buyer')}</b>
+        <div class="muted small">${esc(o.deliveryAddress || '—')}</div>
+        ${o.phone ? `<div class="muted small">${icon('phone')} ${esc(o.phone)}</div>` : ''}
+      </div>
+    </div>
+
+    <div class="od-actions">
+      ${canCancel ? `<button type="button" class="btn-cancel-order" id="od-cancel">${esc(t('cancel_order', 'Cancel Order'))}</button>` : ''}
+      ${o.productAvailable ? `<button type="button" class="btn secondary small" id="od-view-prod">${icon('market')}View Product in Market</button>` : ''}
+      <button type="button" class="btn secondary small" data-close>${esc(t('close', 'Close'))}</button>
+    </div>
+  </div>`, { close: false });
+
+  $('#od-cancel')?.addEventListener('click', () => openCancelOrderModal(o, () => route()));
+  $('#od-view-prod')?.addEventListener('click', () => showProduct(o.productId).catch((err) => toast(err.message, true)));
+  $('#od-chat-seller')?.addEventListener('click', async () => {
+    try {
+      await api('/community/conversations', { method: 'POST', body: { userId: o.farmerId } });
+      closeModal();
+      location.hash = '#/community/chats';
+    } catch (err) {
+      if (/follow/i.test(err.message)) {
+        try {
+          const res = await api('/community/follow', { method: 'POST', body: { targetUserId: o.farmerId } });
+          if (res.status === 'accepted' && res.conversation) { closeModal(); location.hash = '#/community/chats'; }
+          else { toast('Follow request sent to seller!'); const b = $('#od-chat-seller'); if (b) { b.disabled = true; b.textContent = 'Request Sent'; } }
+        } catch (e2) { toast(e2.message, true); }
+      } else toast(err.message, true);
+    }
+  });
+}
+
 function orderItem(o, role) {
   const stepMap = { PENDING_PAYMENT: 0, PENDING: 1, PLACED: 1, CONFIRMED: 2, PACKED: 3, SHIPPED: 4, DELIVERED: 5 };
   const labelMap = {
     PENDING_PAYMENT: ['Awaiting Payment', 'amber'],
-    PENDING: ['Pending', 'amber'],
-    PLACED: ['Pending', 'amber'],
-    CONFIRMED: ['Confirmed', 'blue'],
-    PACKED: ['Packed', 'blue'],
-    SHIPPED: ['Shipped', 'blue'],
-    DELIVERED: ['Delivered', ''],
+    PENDING: [t('pending', 'Pending'), 'amber'],
+    PLACED: [t('pending', 'Pending'), 'amber'],
+    CONFIRMED: [t('confirmed', 'Confirmed'), 'blue'],
+    PACKED: [t('packed', 'Packed'), 'blue'],
+    SHIPPED: [t('shipped', 'Shipped'), 'blue'],
+    DELIVERED: [t('delivered', 'Delivered'), ''],
     REJECTED: ['Rejected', 'grey'],
-    CANCELLED: ['Cancelled', 'grey'],
+    CANCELLED: [t('cancelled', 'Cancelled'), 'red'],
   };
   const [label, color] = labelMap[o.status] || [o.status, 'grey'];
   const step = stepMap[o.status] ?? 0;
+  const isCancelled = o.status === 'CANCELLED';
+  const oTitle = biPick(o, 'productName') || o.productName;
   let actions = '';
   if (role === 'farmer') {
     if (['PLACED', 'PENDING'].includes(o.status)) {
@@ -2959,18 +3861,30 @@ function orderItem(o, role) {
       actions = `<button class="btn small" data-next-status="DELIVERED" data-order="${o.id}">${icon('check')}Mark Delivered</button>`;
     }
   } else if (role === 'consumer') {
-    if (o.status === 'SHIPPED') actions = `<button class="btn small" data-action="confirm-delivery" data-order="${o.id}">${icon('check')}Confirm Delivery</button>`;
-    if (o.status === 'PENDING_PAYMENT') actions = `<button class="btn small" data-action="pay" data-order="${o.id}">Pay ${money(o.total)}</button><button class="btn secondary small" data-action="cancel" data-order="${o.id}">Cancel</button>`;
+    if (o.status === 'SHIPPED') {
+      actions = `<button class="btn small" data-action="confirm-delivery" data-order="${o.id}">${icon('check')}Confirm Delivery</button>`;
+    } else if (o.status === 'PENDING_PAYMENT') {
+      actions = `<button class="btn small" data-action="pay" data-order="${o.id}">Pay ${money(o.total)}</button><button type="button" class="btn-cancel-order" data-open-cancel="${esc(o.id)}">${esc(t('cancel_order', 'Cancel Order'))}</button>`;
+    } else if (['PENDING', 'PLACED', 'CONFIRMED'].includes(o.status)) {
+      actions = `<button type="button" class="btn-cancel-order" data-open-cancel="${esc(o.id)}">${esc(t('cancel_order', 'Cancel Order'))}</button>`;
+    }
   }
-  const payBadge = o.paymentMethod === 'COD' ? 'COD' : (o.payment?.status === 'RELEASED' ? 'Escrow Released' : 'Paid via Escrow');
-  const stageNames = ['Pending', 'Confirmed', 'Packed', 'Shipped', 'Delivered'];
-  return `<div class="card item order-card">
+  const payBadge = o.payment?.status === 'REFUND_PENDING'
+    ? 'Refund Pending'
+    : o.paymentMethod === 'COD'
+      ? 'COD'
+      : (o.payment?.status === 'RELEASED' ? 'Escrow Released' : 'Paid via Escrow');
+  const stageNames = [t('pending', 'Pending'), t('confirmed', 'Confirmed'), t('packed', 'Packed'), t('shipped', 'Shipped'), t('delivered', 'Delivered')];
+  const cancelNote = isCancelled
+    ? `<div class="order-cancelled-note">${esc(t('cancelled', 'Cancelled'))} · ${cancelCountdownText(o)}${o.cancelReason ? ` · ${esc(o.cancelReason)}` : ''} · Stock restored</div>`
+    : '';
+  return `<div class="card item order-card ${isCancelled ? 'is-cancelled' : ''} ${role === 'consumer' ? 'is-clickable' : ''}" ${role === 'consumer' ? `data-open-order="${esc(o.id)}" role="button" tabindex="0"` : ''}>
     <div class="top"><div class="ico">${icon('orders')}</div><div class="main">
-      <div class="row spread"><b>${esc(o.productName)}</b><span class="tag ${color}">${label}</span></div>
-      <div class="muted small">#${esc(o.id.slice(0, 6).toUpperCase())} · ${money(o.total)} · ${esc(payBadge)} · ${esc(role === 'farmer' ? o.buyerName : o.farmerName)}</div>
+      <div class="row spread"><b${ml(oTitle)}>${esc(oTitle)}</b><span class="tag ${color}">${label}</span></div>
+      <div class="muted small currency">#${esc(o.id.slice(0, 6).toUpperCase())} · ${money(o.total)} · ${esc(payBadge)} · ${esc(role === 'farmer' ? o.buyerName : o.farmerName)}</div>
       <div class="muted small">${when(o.createdAt)}${(o.items || []).length > 1 ? ` · ${o.items.length} items` : ` · ${o.quantity} ${esc(o.unit)}`}</div>
       ${role === 'farmer' ? `<div class="small contact"><span>${icon('pin')}${esc(o.deliveryAddress)}</span>${o.phone ? `<a href="tel:${esc(o.phone)}">${icon('phone')}${esc(o.phone)}</a>` : ''}</div>` : ''}
-      ${step > 0 ? `<div class="order-stepper" aria-label="Order progress">${stageNames.map((nm, idx) => `<span class="${step >= idx + 1 ? 'done' : ''}"><i></i>${nm}</span>`).join('')}</div>` : ''}
+      ${isCancelled ? cancelNote : (step > 0 ? `<div class="order-stepper" aria-label="Order progress">${stageNames.map((nm, idx) => `<span class="${step >= idx + 1 ? 'done' : ''}"><i></i>${nm}</span>`).join('')}</div>` : '')}
     </div></div>
     ${actions ? `<div class="actions">${actions}</div>` : ''}</div>`;
 }
@@ -2988,8 +3902,15 @@ function productForm(p = {}) {
   const cats = ['Fruits', 'Vegetables', 'Grains', 'Seeds', 'Agri-Rentals', 'Spices', 'Dairy', 'Other'];
   const units = ['kg', 'packet', 'day', 'acre', 'piece', 'litre', 'bunch'];
   const curUnit = p.unit || 'kg';
+  const bi = i18n();
+  const titleHtml = bi
+    ? bi.bilingualInputHtml({ label: 'Title / Product name', name: 'name', mlName: 'title_ml', value: p.name || '', mlValue: p.title_ml || p.name_ml || '', placeholder: 'e.g. Uma Paddy Seeds or Muvandan Mango', required: true, maxlength: 80 })
+    : `<div><label>Title / Product name</label><input name="name" required maxlength="80" value="${esc(p.name || '')}" placeholder="e.g. Uma Paddy Seeds or Nendran Banana"></div>`;
+  const descHtml = bi
+    ? bi.bilingualInputHtml({ label: 'Description', name: 'description', mlName: 'description_ml', value: p.description || '', mlValue: p.description_ml || '', placeholder: 'Quality, harvest notes, pickup details…', maxlength: 600, textarea: true })
+    : `<div><label>Description <span class="muted">(optional)</span></label><textarea name="description" maxlength="600" style="min-height:70px" placeholder="Quality, harvest notes, pickup details…">${esc(p.description || '')}</textarea></div>`;
   return `<form class="form" id="pf">
-    <div><label>Title / Product name</label><input name="name" required maxlength="80" value="${esc(p.name || '')}" placeholder="e.g. Uma Paddy Seeds or Nendran Banana"></div>
+    ${titleHtml}
     <div class="two">
       <div><label>Category</label><select name="category">${cats.map((c) => `<option value="${c}" ${c === p.category ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
       <div><label>Unit</label><select name="unit">${[...new Set([curUnit, ...units])].map((u) => `<option value="${esc(u)}" ${u === curUnit ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select></div>
@@ -3002,17 +3923,18 @@ function productForm(p = {}) {
       <div><label for="pf-dist">District</label><select id="pf-dist" name="district" required></select></div>
       <div><label for="pf-sub">Sub-District / Block</label><select id="pf-sub" name="subDistrict"></select></div>
     </div>
-    <div><label>Description <span class="muted">(optional)</span></label><textarea name="description" maxlength="600" style="min-height:70px" placeholder="Quality, harvest notes, pickup details…">${esc(p.description || '')}</textarea></div>
+    ${descHtml}
     <div><label>Paste Image URL <span class="muted">(optional)</span></label><input name="imageUrl" type="url" placeholder="https://example.com/product.jpg" value="${esc(p.photos?.[0]?.startsWith('http') ? p.photos[0] : '')}"></div>
     ${pickerHtml(4, 'Upload Product Photos')}
     ${harvestInput(p.harvestDate || '')}
     <label class="check"><input type="checkbox" name="organic" ${p.organic ? 'checked' : ''}> Organic / Certified</label>
-    <button class="btn block" type="submit">${edit ? 'Save changes' : 'Add Product to Marketplace'}</button></form>`;
+    <button class="btn block" type="submit">${edit ? esc(t('save', 'Save changes')) : esc(t('add_product', 'Add Product to Marketplace'))}</button></form>`;
 }
 
-function addProductModal(onDone) {
-  openModal('<h2>Add Product</h2><p class="muted small">List produce, grains, seeds, or agri-rentals on the root Marketplace.</p>' + productForm());
+function addProductModal(onDone, { defaultCategory = '' } = {}) {
+  openModal('<h2>Add Product</h2><p class="muted small">List produce, grains, seeds, or agri-rentals on the root Marketplace.</p>' + productForm(defaultCategory ? { category: defaultCategory } : {}));
   const f = $('#pf');
+  i18n()?.bindAllBilingualGroups(f);
   window.bindDistrictPair?.($('#pf-dist'), $('#pf-sub'), {
     initialDistrict: state.user?.district || '',
     initialSubDistrict: state.user?.subDistrict || '',
@@ -3030,6 +3952,7 @@ function addProductModal(onDone) {
 function editProductModal(p) {
   openModal(`<h2>Edit ${esc(p.name)}</h2>` + productForm(p));
   const f = $('#pf');
+  i18n()?.bindAllBilingualGroups(f);
   window.bindDistrictPair?.($('#pf-dist'), $('#pf-sub'), {
     initialDistrict: p.district || state.user?.district || '',
     initialSubDistrict: p.subDistrict || state.user?.subDistrict || '',
@@ -3109,13 +4032,14 @@ function bindDemoQuickButtons(root, alertFn) {
 
 function bindPasswordToggles(root) {
   root.querySelectorAll('[data-pw-toggle]').forEach((btn) => {
+    btn.addEventListener('mousedown', (e) => e.preventDefault());
     btn.addEventListener('click', () => {
       const input = root.querySelector('#' + btn.dataset.pwToggle);
       if (!input) return;
       const show = input.type === 'password';
       input.type = show ? 'text' : 'password';
       btn.innerHTML = icon(show ? 'hide' : 'show');
-      btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+      btn.setAttribute('aria-label', show ? t('hide_password', 'Hide password') : t('show_password', 'Show password'));
     });
   });
 }
@@ -3167,30 +4091,230 @@ function setFieldError(name, msg) {
   if (err) err.textContent = msg;
 }
 function setAuthBusy(busy, label) {
-  const btn = $('#auth-submit');
+  setBtnBusy($('#auth-submit'), busy, label);
+}
+function setBtnBusy(btn, busy, label) {
   if (!btn) return;
   btn.disabled = busy;
   btn.innerHTML = busy ? `<span class="btn-spin" aria-hidden="true"></span><span>${esc(label)}</span>` : `<span class="btn-lbl">${esc(label)}</span>`;
 }
 
-function openForgotPasswordModal(prefill = '') {
-  openModal(`<h2>Reset your password</h2>
-    <p class="muted small">Enter the email registered with your <b>root</b> account. Password reset via OTP/email is coming soon — for now, contact your local Krishi Bhavan coordinator or platform admin to verify and reset access.</p>
-    <div id="fp-msg" class="auth-alert info" hidden></div>
-    <form class="form section" id="fp-form">
-      <div class="field">
-        <label for="fp-email">Registered email</label>
-        <div class="field-wrap"><span class="fi">${icon('mail')}</span><input id="fp-email" name="email" type="email" required value="${esc(prefill)}" placeholder="you@example.com"></div>
+function mountResetPasswordFlow(host, { prefillEmail = '', onBack, onSuccessDone } = {}) {
+  let step = 1;
+  let targetEmail = String(prefillEmail || '').trim();
+  let devOtp = '';
+  let infoMsg = '';
+  let errMsg = '';
+
+  const render = () => {
+    const stepDots = `<div class="fp-step-dots" aria-label="Reset progress">
+      <span class="${step >= 1 ? 'active' : ''}"></span>
+      <span class="${step >= 2 ? 'active' : ''}"></span>
+      <span class="${step >= 3 ? 'active' : ''}"></span>
+    </div>`;
+    const backBtn = step < 3 ? `<button type="button" class="acct-back fp-back" id="fp-back-btn">${esc(t('back_to_signin', '← Back to Sign In'))}</button>` : '';
+
+    if (step === 1) {
+      host.innerHTML = `<div class="fp-wrap">
+        <div class="row spread" style="align-items:center;margin-bottom:.35rem">${backBtn}${stepDots}</div>
+        <h3 class="fp-title">${esc(t('reset_pw_title', 'Reset Password'))}</h3>
+        <p class="muted small" style="margin:.15rem 0 .75rem">${esc(t('reset_step1_sub', 'Enter your registered email address and we will send a 6-digit OTP code.'))}</p>
+        ${errMsg ? `<div class="auth-alert error" role="alert">${icon('alert')}<span>${esc(errMsg)}</span></div>` : ''}
+        <form class="form" id="fp-s1-form" novalidate>
+          <div class="field">
+            <label for="fp-s1-email">${esc(t('email_lbl', 'Email'))}</label>
+            <div class="field-wrap">
+              <span class="fi">${icon('mail')}</span>
+              <input id="fp-s1-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com" value="${esc(targetEmail)}">
+            </div>
+          </div>
+          <button class="btn block" type="submit" id="fp-s1-btn"><span class="btn-lbl">${esc(t('send_otp', 'Send OTP Code'))}</span></button>
+        </form>
+      </div>`;
+      host.querySelector('#fp-back-btn')?.addEventListener('click', () => onBack?.());
+      host.querySelector('#fp-s1-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const em = host.querySelector('#fp-s1-email').value.trim().toLowerCase();
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) {
+          errMsg = 'Enter a valid email address.';
+          return render();
+        }
+        errMsg = '';
+        targetEmail = em;
+        const btn = host.querySelector('#fp-s1-btn');
+        setBtnBusy(btn, true, t('sending_otp', 'Sending...'));
+        try {
+          console.log('[forgot-password] sending OTP request for', em);
+          const resp = await fetch('/api/auth/forgot-password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: em }),
+          });
+          const res = await resp.json().catch(() => ({}));
+          console.log('[forgot-password] response:', resp.status, res);
+          if (!resp.ok || res.ok === false) {
+            errMsg = res.error || res.message || `Could not send OTP code (HTTP ${resp.status}).`;
+            console.error('[forgot-password] error:', resp.status, errMsg);
+            return render();
+          }
+          devOtp = res.devOtp || '';
+          infoMsg = res.message || '';
+          step = 2;
+          render();
+          setTimeout(() => host.querySelector('#fp-otp')?.focus(), 40);
+        } catch (err) {
+          console.error('[forgot-password] exception:', err);
+          errMsg = err?.message || 'Could not reach the server. Please try again.';
+          render();
+        }
+      });
+      return;
+    }
+
+    if (step === 2) {
+      host.innerHTML = `<div class="fp-wrap">
+        <div class="row spread" style="align-items:center;margin-bottom:.35rem">${backBtn}${stepDots}</div>
+        <h3 class="fp-title">${esc(t('reset_pw_title', 'Reset Password'))}</h3>
+        <div class="fp-notice">
+          ${icon('mail')}
+          <span>${esc(t('otp_sent_to', 'We sent a 6-digit code to'))} <b>${esc(targetEmail)}</b></span>
+        </div>
+        ${devOtp ? `<div class="fp-dev-otp">${esc(t('dev_otp_hint', 'Test OTP (local mode):'))} <b class="mono">${esc(devOtp)}</b></div>` : ''}
+        ${infoMsg ? `<div class="auth-alert success" role="status">${icon('check')}<span>${esc(infoMsg)}</span></div>` : ''}
+        ${errMsg ? `<div class="auth-alert error" role="alert">${icon('alert')}<span>${esc(errMsg)}</span></div>` : ''}
+        <form class="form" id="fp-s2-form" novalidate>
+          <div class="field">
+            <div class="row spread" style="align-items:center">
+              <label for="fp-otp">${esc(t('enter_otp', 'Enter 6-digit OTP'))}</label>
+              <button type="button" class="auth-forgot" id="fp-resend-btn">${esc(t('resend_otp', 'Resend OTP'))}</button>
+            </div>
+            <input id="fp-otp" name="otp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" class="auth-otp-input" placeholder="••••••" required>
+          </div>
+          <div class="field">
+            <label for="fp-newpw">${esc(t('new_password', 'New Password'))}</label>
+            <div class="field-wrap">
+              <input id="fp-newpw" name="newPassword" class="has-toggle" style="padding-left:.85rem" type="password" minlength="6" autocomplete="new-password" placeholder="Min. 6 characters" required>
+              <button type="button" class="pw-toggle" data-pw-toggle="fp-newpw" aria-label="Show password">${icon('show')}</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="fp-confpw">${esc(t('confirm_password', 'Confirm Password'))}</label>
+            <div class="field-wrap">
+              <input id="fp-confpw" name="confirmPassword" class="has-toggle" style="padding-left:.85rem" type="password" minlength="6" autocomplete="new-password" placeholder="Re-enter new password" required>
+              <button type="button" class="pw-toggle" data-pw-toggle="fp-confpw" aria-label="Show password">${icon('show')}</button>
+            </div>
+          </div>
+          <button class="btn block" type="submit" id="fp-s2-btn"><span class="btn-lbl">${esc(t('reset_password', 'Reset Password'))}</span></button>
+        </form>
+      </div>`;
+      bindPasswordToggles(host);
+      const otpInput = host.querySelector('#fp-otp');
+      otpInput?.addEventListener('input', () => {
+        otpInput.value = otpInput.value.replace(/\D/g, '').slice(0, 6);
+      });
+      host.querySelector('#fp-back-btn')?.addEventListener('click', () => {
+        step = 1; errMsg = ''; infoMsg = ''; render();
+      });
+      host.querySelector('#fp-resend-btn')?.addEventListener('click', async () => {
+        const rb = host.querySelector('#fp-resend-btn');
+        if (rb) rb.disabled = true;
+        errMsg = ''; infoMsg = '';
+        try {
+          console.log('[forgot-password] resend OTP for', targetEmail);
+          const resp = await fetch('/api/auth/forgot-password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: targetEmail }),
+          });
+          const res = await resp.json().catch(() => ({}));
+          console.log('[forgot-password] resend response:', resp.status, res);
+          if (!resp.ok || res.ok === false) {
+            errMsg = res.error || res.message || `Could not resend OTP (HTTP ${resp.status}).`;
+            console.error('[forgot-password] resend error:', resp.status, errMsg);
+          } else {
+            devOtp = res.devOtp || '';
+            infoMsg = `${t('otp_sent_to', 'We sent a 6-digit code to')} ${targetEmail}`;
+          }
+        } catch (err) {
+          console.error('[forgot-password] resend exception:', err);
+          errMsg = err?.message || 'Could not resend OTP.';
+        }
+        render();
+      });
+      host.querySelector('#fp-s2-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const otp = host.querySelector('#fp-otp').value.trim();
+        const npw = host.querySelector('#fp-newpw').value;
+        const cpw = host.querySelector('#fp-confpw').value;
+        if (!/^\d{6}$/.test(otp)) { errMsg = t('otp_6digits', 'Enter a valid 6-digit OTP code.'); infoMsg = ''; return render(); }
+        if (npw.length < 6) { errMsg = t('pw_min6', 'Password must be at least 6 characters.'); infoMsg = ''; return render(); }
+        if (npw !== cpw) { errMsg = t('pw_mismatch', 'Passwords do not match.'); infoMsg = ''; return render(); }
+        errMsg = ''; infoMsg = '';
+        const btn = host.querySelector('#fp-s2-btn');
+        setBtnBusy(btn, true, t('resetting_pw', 'Updating password…'));
+        try {
+          console.log('[reset-password] submitting for', targetEmail);
+          const resp = await fetch('/api/auth/reset-password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: targetEmail, otp, newPassword: npw }),
+          });
+          const res = await resp.json().catch(() => ({}));
+          console.log('[reset-password] response:', resp.status, res);
+          if (!resp.ok || res.ok === false) {
+            errMsg = res.error || res.message || `Could not reset password (HTTP ${resp.status}).`;
+            console.error('[reset-password] error:', resp.status, errMsg);
+            return render();
+          }
+          // If this email exists in root_saved_accounts and Supabase returned fresh tokens, keep it updated cleanly.
+          const list = getSavedAccounts();
+          const hit = list.find((a) => String(a.email || '').toLowerCase() === targetEmail);
+          if (hit) {
+            if (res.accessToken) hit.accessToken = res.accessToken;
+            if (res.refreshToken) hit.refreshToken = res.refreshToken;
+            hit.expired = false;
+            saveSavedAccounts(list);
+          }
+          step = 3;
+          render();
+        } catch (err) {
+          console.error('[reset-password] exception:', err);
+          errMsg = err?.message || 'Invalid or expired OTP code.';
+          render();
+        }
+      });
+      return;
+    }
+
+    // Step 3 — Success
+    host.innerHTML = `<div class="fp-wrap">
+      <div class="row spread" style="align-items:center;margin-bottom:.35rem"><span></span>${stepDots}</div>
+      <div class="fp-success-box" role="status">
+        <span class="fp-ok-ico">${icon('check')}</span>
+        <h3>${esc(t('pw_updated_ok', 'Password updated! You can now sign in.'))}</h3>
+        <p class="muted small" style="margin:0">${esc(targetEmail)}</p>
       </div>
-      <button class="btn block" type="submit">Request reset guidance</button>
-    </form>`);
-  $('#fp-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const em = $('#fp-email').value.trim();
-    const msg = $('#fp-msg');
-    msg.hidden = false;
-    msg.className = 'auth-alert success';
-    msg.innerHTML = `${icon('check')}<span>Reset request noted for <b>${esc(em)}</b>. Please reach out to your Krishi Bhavan office or admin (demo password is <b>demo1234</b>).</span>`;
+      <button type="button" class="btn block" id="fp-done-btn" style="margin-top:.85rem">${esc(t('signin_btn', 'Sign In'))}</button>
+    </div>`;
+    host.querySelector('#fp-done-btn')?.addEventListener('click', () => {
+      onSuccessDone?.(targetEmail);
+    });
+  };
+
+  render();
+}
+
+function openForgotPasswordModal(prefill = '') {
+  openModal(`<div id="fp-modal-host"></div>`, { close: false });
+  mountResetPasswordFlow($('#fp-modal-host'), {
+    prefillEmail: prefill,
+    onBack: () => closeModal(),
+    onSuccessDone: (resetEmail) => {
+      closeModal();
+      const emailEl = $('#email');
+      if (emailEl) { emailEl.value = resetEmail; setTimeout(() => $('#pw')?.focus(), 40); }
+      toast(t('pw_updated_ok', 'Password updated! You can now sign in.'));
+    },
   });
 }
 
@@ -3296,8 +4420,8 @@ async function renderRoute() {
   view.replaceWith(fresh);
   view = fresh;
   closeModal();
-  renderChrome();
-  renderRightRail(name === 'feeds' && !arg);
+  try { renderChrome(); } catch (err) { console.error('renderChrome error:', err); }
+  try { renderRightRail(name === 'feeds' && !arg); } catch (err) { console.error('renderRightRail error:', err); }
   document.body.classList.toggle('community-chat-mode', name === 'community' && (!arg || ['chats', 'requests', 'farmers'].includes(arg)));
   window.scrollTo(0, 0);
   try { await fn(arg && decodeURIComponent(arg), hashQuery); } catch (e) { view.innerHTML = `<div class="empty card">${esc(e.message)}</div>`; }
@@ -3306,14 +4430,20 @@ async function renderRoute() {
 
 window.addEventListener('hashchange', route);
 (async () => {
-  syncOnline();
-  try { state.meta = await api('/meta'); } catch { /* offline: defaults */ }
   try {
-    const locs = await api('/locations');
-    window.setDynamicLocations?.(locs.map);
-  } catch { /* offline: defaults */ }
-  try { state.settings = { ...state.settings, ...(await api('/settings')) }; } catch { /* offline: defaults */ }
-  applySettings();
-  await refreshUser();
-  route();
+    syncOnline();
+    try { state.meta = await api('/meta'); } catch { /* offline: defaults */ }
+    try {
+      const locs = await api('/locations');
+      window.setDynamicLocations?.(locs.map);
+    } catch { /* offline: defaults */ }
+    try { state.settings = { ...state.settings, ...(await api('/settings')) }; } catch { /* offline: defaults */ }
+    applySettings();
+    await refreshUser();
+  } catch (err) {
+    console.error('root init error:', err);
+  } finally {
+    try { renderChrome(); } catch (err) { console.error('renderChrome error:', err); }
+    try { route(); } catch (err) { console.error('route error:', err); }
+  }
 })();
