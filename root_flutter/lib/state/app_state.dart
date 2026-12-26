@@ -2,14 +2,19 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config.dart';
-import '../data/stories.dart';
+import '../core/constants/roles.dart';
+import '../core/i18n/app_strings.dart';
+import '../shared/models/story.dart';
 import '../services/api_service.dart';
 
 class AppState extends ChangeNotifier {
   final ApiService api = ApiService(baseUrl: apiBaseUrl);
 
   String? token;
+  String? refreshToken;
+  String lang = 'en';
   Map<String, dynamic>? user;
+  List<Map<String, dynamic>> savedPosts = [];
   bool booted = false;
   bool loadingFeed = false;
   String? error;
@@ -43,17 +48,22 @@ class AppState extends ChangeNotifier {
   List<Map<String, dynamic>> nearbyPeople = [];
   int unreadCount = 0;
 
+  AppStrings get strings => AppStrings(lang);
   String get moneySymbol => paymentMode == 'razorpay' ? '₹' : '₳';
   bool get isLoggedIn => user != null && token != null;
   String? get role => user?['role']?.toString();
-  bool get isOfficer => role == 'officer';
-  bool get isDeveloper => role == 'developer';
+  bool get isAdmin => RootRoles.isAdmin(role);
+  bool get isOfficer => RootRoles.isOfficer(role);
+  bool get isDeveloper => role == RootRoles.developer;
   bool get canPostFeed =>
-      const {'farmer', 'officer', 'mentor', 'vendor'}.contains(role);
+      const {'user', 'farmer', 'officer', 'mentor', 'vendor', 'admin'}
+          .contains(role);
 
   Future<void> boot() async {
     final prefs = await SharedPreferences.getInstance();
     token = prefs.getString('token');
+    refreshToken = prefs.getString('refreshToken');
+    lang = prefs.getString('lang') ?? 'en';
     api.token = token;
     final rawUser = prefs.getString('user');
     if (rawUser != null) {
@@ -261,36 +271,98 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  Future<void> setLang(String next) async {
+    lang = next == 'ml' ? 'ml' : 'en';
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('lang', lang);
+    notifyListeners();
+  }
+
   Future<void> login(String email, String password) async {
     final res = Map<String, dynamic>.from(
-      await api.post('/login', {'email': email, 'password': password}) as Map,
+      await api.post('/auth/login', {'email': email, 'password': password})
+          as Map,
     );
     await _applyAuth(res);
   }
 
-  Future<void> forgotPassword(String email) async {
-    await api.post('/forgot-password', {'email': email});
+  Future<Map<String, dynamic>> forgotPassword(String email) async {
+    final res = await api.post('/auth/forgot-password', {'email': email});
+    return res is Map ? Map<String, dynamic>.from(res) : {'ok': true};
+  }
+
+  Future<void> resetPassword({
+    required String email,
+    required String otp,
+    required String newPassword,
+  }) async {
+    await api.post('/auth/reset-password', {
+      'email': email,
+      'otp': otp,
+      'newPassword': newPassword,
+    });
   }
 
   Future<void> register(Map<String, dynamic> payload) async {
     final res = Map<String, dynamic>.from(
-      await api.post('/register', payload) as Map,
+      await api.post('/auth/register', payload) as Map,
     );
     await _applyAuth(res);
   }
 
+  Future<void> updateProfile(Map<String, dynamic> payload) async {
+    final res = await api.patch('/me/profile', payload);
+    if (res is Map) {
+      user = {...?user, ...Map<String, dynamic>.from(res)};
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('user', jsonEncode(user));
+    }
+    notifyListeners();
+  }
+
+  Future<void> updateInterests(List<String> interests) async {
+    await api.put('/me/interests', {'interests': interests});
+    user = {...?user, 'interests': interests};
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('user', jsonEncode(user));
+    notifyListeners();
+  }
+
+  Future<void> loadSavedPosts() async {
+    if (!isLoggedIn) {
+      savedPosts = [];
+      notifyListeners();
+      return;
+    }
+    try {
+      final r = Map<String, dynamic>.from(
+        await api.get('/posts?saved=1&limit=30') as Map,
+      );
+      savedPosts = (r['posts'] as List? ?? [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+    } catch (_) {
+      savedPosts = [];
+    }
+    notifyListeners();
+  }
+
   Future<void> _applyAuth(Map<String, dynamic> res) async {
-    token = '${res['token']}';
+    token = '${res['accessToken'] ?? res['token']}';
+    refreshToken = res['refreshToken']?.toString();
     api.token = token;
     user = Map<String, dynamic>.from(res['user'] as Map);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('token', token!);
+    if (refreshToken != null && refreshToken!.isNotEmpty) {
+      await prefs.setString('refreshToken', refreshToken!);
+    }
     await prefs.setString('user', jsonEncode(user));
     await _refreshMe();
     await loadAll();
     if (isOfficer) {
       navIndex = 5;
-    } else if (isDeveloper) {
+    } else if (isAdmin) {
       navIndex = 6;
     } else {
       navIndex = 0;
@@ -299,12 +371,20 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> logout({bool silent = false}) async {
+    if (token != null) {
+      try {
+        await api.post('/auth/logout', {});
+      } catch (_) {}
+    }
     token = null;
+    refreshToken = null;
     api.token = null;
     user = null;
+    savedPosts = [];
     unreadCount = 0;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('token');
+    await prefs.remove('refreshToken');
     await prefs.remove('user');
     navIndex = 0;
     if (!silent) {

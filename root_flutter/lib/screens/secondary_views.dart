@@ -1,6 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../config.dart';
+import '../features/admin/admin_panel_screen.dart';
+import '../features/authentication/auth_screen.dart';
+import '../features/community/chat_screen.dart';
+import '../features/community/forum_screen.dart';
+import '../features/community/seeds_screen.dart';
+import '../features/hub/hub_screen.dart';
+import '../features/krishi_bhavan/farmers_screen.dart';
+import '../features/ledger/ledger_screen.dart';
+import '../features/marketplace/farmland_screen.dart';
+import '../features/marketplace/product_detail_screen.dart';
+import '../features/notifications/notifications_screen.dart';
+import '../features/orders/orders_screen.dart';
+import '../features/profile/edit_profile_sheet.dart';
 import '../state/app_state.dart';
 import '../utils/youtube.dart';
 import '../widgets/feed_modals.dart';
@@ -49,6 +62,34 @@ class _MarketplaceViewState extends State<MarketplaceView> {
               ),
             ],
           ),
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const FarmlandScreen()),
+              ),
+              icon: const Icon(Icons.landscape_outlined, size: 16),
+              label: const Text('Farmland / Lease'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const OrdersScreen()),
+              ),
+              icon: const Icon(Icons.inventory_2_outlined, size: 16),
+              label: const Text('My Orders'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const HubScreen()),
+              ),
+              icon: const Icon(Icons.storefront_outlined, size: 16),
+              label: const Text('Seller & Work Hub'),
+            ),
+          ],
         ),
         const SizedBox(height: 14),
         SizedBox(
@@ -100,7 +141,11 @@ class _MarketplaceViewState extends State<MarketplaceView> {
               final photos = List<String>.from(p['photos'] ?? const []);
               return InkWell(
                 borderRadius: BorderRadius.circular(18),
-                onTap: () => _showProductDetail(context, app, p),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => ProductDetailScreen(product: p),
+                  ),
+                ),
                 child: Card(
                   clipBehavior: Clip.antiAlias,
                   child: Column(
@@ -160,57 +205,6 @@ class _MarketplaceViewState extends State<MarketplaceView> {
       ],
     );
   }
-
-  void _showProductDetail(
-      BuildContext context, AppState app, Map<String, dynamic> p) {
-    final ytUrl = '${p['youtubeUrl'] ?? ''}';
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: RootColors.card,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-        title: Text('${p['name'] ?? ''}',
-            style: const TextStyle(fontWeight: FontWeight.w800)),
-        content: SizedBox(
-          width: 440,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '${p['farmName'] ?? p['farmerName'] ?? ''} · ${p['district'] ?? ''}',
-                  style: const TextStyle(color: RootColors.muted),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '${app.moneySymbol} ${p['price']} / ${p['unit']} · ${p['stock']} available',
-                  style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: RootColors.greenDark),
-                ),
-                if ('${p['description'] ?? ''}'.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Text('${p['description']}'),
-                ],
-                if (ytUrl.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  YouTubeVideoCard(url: ytUrl, title: '${p['name'] ?? ''}'),
-                ],
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 class CommunityView extends StatefulWidget {
@@ -260,6 +254,35 @@ class _CommunityViewState extends State<CommunityView> {
           'Q&A, district forums, veteran mentors, and nearby farmers.',
           style: TextStyle(color: RootColors.muted),
         ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            ElevatedButton.icon(
+              onPressed: () async {
+                final created = await showNewForumTopicSheet(context);
+                if (created) await _load();
+              },
+              icon: const Icon(Icons.add_comment_outlined, size: 16),
+              label: const Text('Ask Question'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const CommunityChatHubScreen()),
+              ),
+              icon: const Icon(Icons.chat_outlined, size: 16),
+              label: const Text('Chats & Groups'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const SeedsScreen()),
+              ),
+              icon: const Icon(Icons.grass_outlined, size: 16),
+              label: const Text('Seed Exchange'),
+            ),
+          ],
+        ),
         const SizedBox(height: 14),
         SegmentedButton<int>(
           segments: const [
@@ -285,26 +308,34 @@ class _CommunityViewState extends State<CommunityView> {
                   child: Padding(
                     padding: const EdgeInsets.all(14),
                     child: _tab == 0
-                        ? Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('${item['title'] ?? ''}',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 15)),
-                              const SizedBox(height: 4),
-                              Text('${item['body'] ?? ''}',
-                                  maxLines: 3,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      color: RootColors.muted, fontSize: 13)),
-                              const SizedBox(height: 6),
-                              Text(
-                                '${item['district'] ?? ''} · ${item['replyCount'] ?? 0} replies',
-                                style: const TextStyle(
-                                    fontSize: 11.5, color: RootColors.faint),
+                        ? InkWell(
+                            onTap: () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => ForumDetailScreen(
+                                    topicId: '${item['id']}'),
                               ),
-                            ],
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('${item['title'] ?? ''}',
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 15)),
+                                const SizedBox(height: 4),
+                                Text('${item['body'] ?? ''}',
+                                    maxLines: 3,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                        color: RootColors.muted, fontSize: 13)),
+                                const SizedBox(height: 6),
+                                Text(
+                                  '${item['district'] ?? ''} · ${item['replyCount'] ?? 0} replies',
+                                  style: const TextStyle(
+                                      fontSize: 11.5, color: RootColors.faint),
+                                ),
+                              ],
+                            ),
                           )
                         : Row(
                             children: [
@@ -942,8 +973,10 @@ class ProfileView extends StatelessWidget {
                     style: TextStyle(color: RootColors.muted)),
                 const SizedBox(height: 14),
                 ElevatedButton(
-                  onPressed: () => showSwitchRoleDialog(context),
-                  child: const Text('Sign In / Switch Role'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const AuthScreen()),
+                  ),
+                  child: const Text('Sign In / Create Account'),
                 ),
               ],
             ),
@@ -1013,10 +1046,128 @@ class ProfileView extends StatelessWidget {
           child: Column(
             children: [
               ListTile(
+                leading: const Icon(Icons.notifications_outlined,
+                    color: RootColors.green),
+                title: Text(app.strings.t('notifications', 'Notifications')),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const NotificationsScreen()),
+                ),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.inventory_2_outlined,
+                    color: RootColors.green),
+                title: Text(app.strings.t('orders', 'My Orders')),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const OrdersScreen()),
+                ),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.storefront_outlined,
+                    color: RootColors.green),
+                title: Text(app.strings.t('hub', 'Seller & Work Hub')),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const HubScreen()),
+                ),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.edit_outlined, color: RootColors.green),
+                title: const Text('Edit Profile & Location'),
+                onTap: () => showEditProfileSheet(context),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.bookmark_outline_rounded,
+                    color: RootColors.green),
+                title: const Text('Saved Posts'),
+                onTap: () async {
+                  await app.loadSavedPosts();
+                  if (!context.mounted) return;
+                  showModalBottomSheet(
+                    context: context,
+                    backgroundColor: RootColors.card,
+                    shape: const RoundedRectangleBorder(
+                      borderRadius:
+                          BorderRadius.vertical(top: Radius.circular(20)),
+                    ),
+                    builder: (_) => ListView(
+                      padding: const EdgeInsets.all(16),
+                      children: [
+                        const Text('Saved Posts',
+                            style: TextStyle(
+                                fontSize: 17, fontWeight: FontWeight.w800)),
+                        const SizedBox(height: 10),
+                        if (app.savedPosts.isEmpty)
+                          const Padding(
+                            padding: EdgeInsets.all(24),
+                            child: Text('No saved posts yet.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: RootColors.muted)),
+                          )
+                        else
+                          ...app.savedPosts.map((p) => ListTile(
+                                title: Text(
+                                    '${p['title'] ?? p['text'] ?? 'Post'}',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis),
+                                subtitle: Text('${p['authorName'] ?? ''}'),
+                              )),
+                      ],
+                    ),
+                  );
+                },
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading:
+                    const Icon(Icons.translate_rounded, color: RootColors.green),
+                title: Text(
+                  app.lang == 'ml'
+                      ? 'Language: മലയാളം (Switch to English)'
+                      : 'Language: English (മലയാളത്തിലേക്ക് മാറ്റുക)',
+                ),
+                onTap: () => app.setLang(app.lang == 'ml' ? 'en' : 'ml'),
+              ),
+              if (u['address'] != null && '${u['address']}'.isNotEmpty) ...[
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.key_outlined, color: RootColors.green),
+                  title: const Text('Blockchain Wallet'),
+                  subtitle: Text('${u['address']}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5)),
+                  onTap: () => showDialog(
+                    context: context,
+                    builder: (dCtx) => AlertDialog(
+                      title: const Text('Blockchain Wallet'),
+                      content: SelectableText('${u['address']}'),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.of(dCtx).pop(),
+                          child: const Text('Close'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              const Divider(height: 1),
+              ListTile(
                 leading: const Icon(Icons.swap_horiz_rounded,
                     color: RootColors.green),
                 title: const Text('Switch Role / Account'),
                 onTap: () => showSwitchRoleDialog(context),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.link_outlined, color: RootColors.green),
+                title: Text(app.strings.t('ledger', 'Blockchain Ledger')),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const LedgerScreen()),
+                ),
               ),
               const Divider(height: 1),
               if (app.isOfficer)
@@ -1026,16 +1177,35 @@ class ProfileView extends StatelessWidget {
                   title: const Text('Krishi Bhavan Dashboard'),
                   onTap: () => app.setNav(5),
                 ),
-              if (app.isDeveloper)
+              if (app.isOfficer || app.isAdmin)
+                ListTile(
+                  leading:
+                      const Icon(Icons.people_outline, color: RootColors.green),
+                  title: const Text('District Farmers'),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                        builder: (_) => const OfficerFarmersScreen()),
+                  ),
+                ),
+              if (app.isAdmin)
+                ListTile(
+                  leading: const Icon(Icons.admin_panel_settings_outlined,
+                      color: RootColors.green),
+                  title: const Text('Admin Control Panel'),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const AdminPanelScreen()),
+                  ),
+                ),
+              if (app.isAdmin)
                 ListTile(
                   leading: const Icon(Icons.code_rounded, color: RootColors.green),
-                  title: const Text('Developer Control Panel'),
+                  title: const Text('Developer UI Settings'),
                   onTap: () => app.setNav(6),
                 ),
               ListTile(
                 leading: const Icon(Icons.logout_rounded, color: RootColors.red),
-                title: const Text('Sign out',
-                    style: TextStyle(color: RootColors.red)),
+                title: Text(app.strings.t('sign_out', 'Sign out'),
+                    style: const TextStyle(color: RootColors.red)),
                 onTap: app.logout,
               ),
             ],

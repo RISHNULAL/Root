@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../config.dart';
-import '../data/stories.dart';
+import '../shared/models/story.dart';
 import '../utils/youtube.dart';
 
 class StoriesBar extends StatelessWidget {

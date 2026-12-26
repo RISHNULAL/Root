@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../config.dart';
+import '../features/authentication/auth_screen.dart';
 import '../state/app_state.dart';
 import '../utils/youtube.dart';
 import 'youtube_card.dart';
@@ -16,28 +17,21 @@ void _snack(BuildContext context, String msg, {bool error = false}) {
 }
 
 Future<void> showSwitchRoleDialog(BuildContext context) {
-  final demoAccounts = [
-    ('farmer@demo.in', 'Farmer', 'Ravi Menon · Thrissur', Icons.agriculture_rounded),
-    ('officer@demo.in', 'Krishi Bhavan Officer', 'Publish stories & notices', Icons.account_balance_outlined),
-    ('vendor@demo.in', 'Seed / Agri Vendor', 'Seeds & rentals', Icons.grass_outlined),
-    ('mentor@demo.in', 'Veteran Mentor', '1-on-1 guidance & forum Q&A', Icons.school_outlined),
-    ('buyer@demo.in', 'Consumer / Buyer', 'Marketplace & escrow orders', Icons.shopping_bag_outlined),
-    ('dev@demo.in', 'Developer / Admin', 'Control panel & UI settings', Icons.code_rounded),
-  ];
-
   return showDialog(
     context: context,
     builder: (ctx) {
       final emailCtrl = TextEditingController();
       final pwCtrl = TextEditingController();
       bool busy = false;
+      bool obscurePw = true;
+      String? errMsg;
       return StatefulBuilder(
         builder: (ctx, setLocal) {
           final app = ctx.read<AppState>();
           return AlertDialog(
             backgroundColor: RootColors.card,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-            title: const Text('Switch Role / Sign In',
+            title: const Text('Sign In to Root',
                 style: TextStyle(fontWeight: FontWeight.w800)),
             content: SizedBox(
               width: 440,
@@ -47,71 +41,18 @@ Future<void> showSwitchRoleDialog(BuildContext context) {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     const Text(
-                      'Tap any demo role (password: demo1234) or sign in below.',
+                      'Sign in with your Root account email and password.',
                       style: TextStyle(color: RootColors.muted, fontSize: 13),
                     ),
                     const SizedBox(height: 12),
-                    ...demoAccounts.map(
-                      (a) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            alignment: Alignment.centerLeft,
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 12, vertical: 10),
-                          ),
-                          onPressed: busy
-                              ? null
-                              : () async {
-                                  setLocal(() => busy = true);
-                                  try {
-                                    await app.login(a.$1, 'demo1234');
-                                    if (ctx.mounted) {
-                                      Navigator.of(ctx).pop();
-                                      _snack(context, 'Signed in as ${a.$2}');
-                                    }
-                                  } catch (e) {
-                                    setLocal(() => busy = false);
-                                    if (ctx.mounted) {
-                                      _snack(ctx, '$e', error: true);
-                                    }
-                                  }
-                                },
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 34,
-                                height: 34,
-                                decoration: BoxDecoration(
-                                  color: RootColors.card,
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Icon(a.$4, size: 18, color: RootColors.green),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(a.$2,
-                                        style: const TextStyle(
-                                            fontWeight: FontWeight.w700,
-                                            color: RootColors.ink)),
-                                    Text(a.$3,
-                                        style: const TextStyle(
-                                            fontSize: 11.5,
-                                            color: RootColors.muted)),
-                                  ],
-                                ),
-                              ),
-                              const Icon(Icons.chevron_right_rounded,
-                                  size: 18, color: RootColors.faint),
-                            ],
-                          ),
-                        ),
+                    if (errMsg != null) ...[
+                      Text(
+                        errMsg!,
+                        style: const TextStyle(
+                            color: RootColors.red, fontSize: 12.5),
                       ),
-                    ),
-                    const Divider(height: 24),
+                      const SizedBox(height: 8),
+                    ],
                     TextField(
                       controller: emailCtrl,
                       decoration: const InputDecoration(labelText: 'Email'),
@@ -120,51 +61,80 @@ Future<void> showSwitchRoleDialog(BuildContext context) {
                     const SizedBox(height: 10),
                     TextField(
                       controller: pwCtrl,
-                      obscureText: true,
-                      decoration: const InputDecoration(labelText: 'Password'),
+                      obscureText: obscurePw,
+                      decoration: InputDecoration(
+                        labelText: 'Password',
+                        suffixIcon: IconButton(
+                          icon: Icon(obscurePw
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined),
+                          onPressed: () =>
+                              setLocal(() => obscurePw = !obscurePw),
+                        ),
+                      ),
                     ),
                     const SizedBox(height: 12),
                     ElevatedButton(
                       onPressed: busy
                           ? null
                           : () async {
-                              setLocal(() => busy = true);
+                              final email = emailCtrl.text.trim();
+                              final pw = pwCtrl.text;
+                              if (email.isEmpty || !email.contains('@')) {
+                                setLocal(
+                                    () => errMsg = 'Enter a valid email address.');
+                                return;
+                              }
+                              if (pw.isEmpty) {
+                                setLocal(() => errMsg = 'Enter your password.');
+                                return;
+                              }
+                              setLocal(() {
+                                busy = true;
+                                errMsg = null;
+                              });
                               try {
-                                await app.login(
-                                    emailCtrl.text.trim(), pwCtrl.text);
+                                await app.login(email, pw);
                                 if (ctx.mounted) {
                                   Navigator.of(ctx).pop();
                                   _snack(context, 'Welcome back!');
                                 }
                               } catch (e) {
-                                setLocal(() => busy = false);
-                                if (ctx.mounted) _snack(ctx, '$e', error: true);
+                                setLocal(() {
+                                  busy = false;
+                                  errMsg = '$e';
+                                });
                               }
                             },
-                      child: const Text('Sign In'),
+                      child: Text(busy ? 'Signing In…' : 'Sign In'),
                     ),
                     TextButton(
                       onPressed: busy
                           ? null
-                          : () async {
-                              final email = emailCtrl.text.trim();
-                              if (email.isEmpty) {
-                                _snack(ctx, 'Enter your email first', error: true);
-                                return;
-                              }
-                              setLocal(() => busy = true);
-                              try {
-                                await app.forgotPassword(email);
-                                setLocal(() => busy = false);
-                                if (ctx.mounted) {
-                                  _snack(ctx, 'Password reset email sent!');
-                                }
-                              } catch (e) {
-                                setLocal(() => busy = false);
-                                if (ctx.mounted) _snack(ctx, '$e', error: true);
-                              }
+                          : () {
+                              Navigator.of(ctx).pop();
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) =>
+                                      const AuthScreen(initialTab: 2),
+                                ),
+                              );
                             },
                       child: const Text('Forgot Password?'),
+                    ),
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () {
+                              Navigator.of(ctx).pop();
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) =>
+                                      const AuthScreen(initialTab: 1),
+                                ),
+                              );
+                            },
+                      child: const Text('Create an Account'),
                     ),
                   ],
                 ),
